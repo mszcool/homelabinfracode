@@ -43,6 +43,8 @@
 #                       Listener ports for the proxy (default 1502 / 1503).
 #   evcc_vehicles:      List of vehicle dicts (name/type/template plus optional
 #                       title/user/password/vin/capacity/phases/mode).
+#                       Polestar requires template polestar-data-portal and
+#                       clientId/clientSecret/accountId, not user/password.
 #   evcc_chargers:      List of charger dicts (name/type/template plus optional
 #                       host/stationid/connector/status/power/enabled/maxcurrent).
 #   evcc_loadpoints:    List of loadpoint dicts (title/charger plus optional

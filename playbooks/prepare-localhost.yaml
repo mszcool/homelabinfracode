@@ -37,7 +37,7 @@
   gather_facts: true
 
   vars:
-    incus_repo_channel: "lts-6.0"
+    incus_repo_channel: "lts-7.0"
     incus_client_version: ""
     # ansible.cfg points ansible_python_interpreter at ~/pythonvenv/default/bin/python3,
     # but the leading ~ is NOT expanded when Ansible executes the interpreter for
@@ -84,7 +84,7 @@
           URIs: https://pkgs.zabbly.com/incus/{{ incus_repo_channel }}
           Suites: {{ ansible_facts['distribution_release'] }}
           Components: main
-          Architectures: {{ ansible_facts['architecture'] | regex_replace('x86_64', 'amd64') }}
+          Architectures: {{ ansible_facts['architecture'] | regex_replace('^x86_64$', 'amd64') | regex_replace('^aarch64$', 'arm64') }}
           Signed-By: /etc/apt/keyrings/zabbly.asc
 
     - name: Install incus-client from Zabbly repo

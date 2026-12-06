@@ -103,6 +103,39 @@
         (evcc_chargers | default([]) | selectattr('template', 'defined')
          | selectattr('template', 'match', '^(ocpp-|go-e-v3$)') | list | length) > 0
 
+    - name: Reject legacy Polestar authentication
+      ansible.builtin.assert:
+        that:
+          - (evcc_vehicles | default([]) | selectattr('template', 'defined')
+             | selectattr('template', 'equalto', 'polestar') | list | length) == 0
+          - (evcc_vehicles | default([]) | selectattr('template', 'defined')
+             | selectattr('template', 'equalto', 'polestar-data-portal')
+             | selectattr('user', 'defined') | list | length) == 0
+          - (evcc_vehicles | default([]) | selectattr('template', 'defined')
+             | selectattr('template', 'equalto', 'polestar-data-portal')
+             | selectattr('password', 'defined') | list | length) == 0
+        fail_msg: >
+          Polestar requires the polestar-data-portal template with clientId,
+          clientSecret, and accountId instead of user and password.
+
+    - name: Validate Polestar Data Portal credentials
+      ansible.builtin.assert:
+        that:
+          - item.clientId | default('') | string | length > 0
+          - item.clientSecret | default('') | string | length > 0
+          - item.accountId | default('') | string | length > 0
+        fail_msg: >
+          Polestar Data Portal vehicle '{{ item.name | default('unnamed') }}'
+          must define clientId, clientSecret, and accountId.
+      loop: >-
+        {{ evcc_vehicles | default([])
+           | selectattr('template', 'defined')
+           | selectattr('template', 'equalto', 'polestar-data-portal')
+           | list }}
+      loop_control:
+        label: "{{ item.name | default('Polestar vehicle') }}"
+      no_log: true
+
     - name: Validate Modbus proxy configuration
       ansible.builtin.assert:
         that:
