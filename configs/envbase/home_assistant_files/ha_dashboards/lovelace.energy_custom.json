@@ -193,13 +193,13 @@
                   "series": [
                     {
                       "entity": "sensor.evcc_evcc_pv_inverter_1_power",
-                      "name": "Inverter Garage",
-                      "color": "blue"
+                      "name": "Inverter House",
+                      "color": "green"
                     },
                     {
                       "entity": "sensor.evcc_evcc_pv_inverter_2_power",
-                      "name": "Inverter House",
-                      "color": "green"
+                      "name": "Inverter Garage",
+                      "color": "blue"
                     }
                   ]
                 }
