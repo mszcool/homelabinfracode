@@ -81,6 +81,21 @@ This installs:
 | `genisoimage` | ISO generation playbooks | ISO image creation |
 | `python3-paramiko` | *(Legacy)* RouterOS playbooks | SSH library for router communication |
 
+### Sudo authentication timeout
+
+On systems using `sudo-rs`, Ansible may not recognize its password prompt and
+report `Timed out waiting for become success or become password prompt`. If
+classic sudo is available as `/usr/bin/sudo.ws`, retry with:
+
+```bash
+ansible-playbook -i localhost, playbooks/prepare-localhost.yaml \
+  -e incus_repo_channel=stable \
+  -e ansible_become_exe=/usr/bin/sudo.ws \
+  --ask-become-pass
+```
+
+This selects classic sudo only for this playbook invocation.
+
 ## Step 5: Install Terraform
 
 ```bash
@@ -105,9 +120,17 @@ Each ring uses a separate Terraform workspace for state isolation. Always select
 
 The Incus client is needed for remote management of Incus nodes and for Terraform's Incus provider:
 
+The [localhost setup playbook](../playbooks/prepare-localhost.yaml) defaults to
+the `lts-7.0` channel, which supports OCI image remotes. To use the `stable`
+channel instead, run these commands from the repository root:
+
 ```bash
-# Install the Incus client (Ubuntu)
-sudo apt install incus-client
+# Install or upgrade the Incus client with OCI support
+ansible-playbook -i localhost, playbooks/prepare-localhost.yaml \
+  -e incus_repo_channel=stable
+
+# Verify the client is version 6.3 or later
+incus --version
 
 # Generate client certificates (first time only)
 ./scripts/manage-incus-client-certs.sh generate my-workstation
@@ -116,12 +139,27 @@ sudo apt install incus-client
 ./scripts/manage-incus-client-certs.sh add-remote <remote-name> <ip-address> [port]
 ```
 
+Add `--ask-become-pass` to the playbook command if sudo requires a password.
+For sudo-rs prompt timeouts, see [Sudo authentication timeout](#sudo-authentication-timeout).
+Upgrading the client does not require regenerating existing client certificates.
+
 After generating certificates:
 1. **Back up the private key** to your password manager: `./scripts/manage-incus-client-certs.sh backup`
 2. **Save the public cert** for Git: `./scripts/manage-incus-client-certs.sh extract > configs.private/.../trusted-client-certs/my-workstation.crt`
 3. **Deploy the cert to Incus nodes** using the Ring 0a playbook (see [Ring 0a documentation](05-ring0a-automated.md))
 
 See [Incus Client Certificates](incus-host/incus-client-certificates.md) for the complete certificate management guide.
+
+### Add Docker Hub as an image remote
+
+The Terraform configuration uses the `docker:` remote for OCI images. Add it
+to the Incus client configuration used for Terraform (requires Incus 6.3 or
+later):
+
+```bash
+incus remote add docker https://docker.io --protocol=oci
+incus remote list
+```
 
 ## Step 7: Configure 1Password CLI
 

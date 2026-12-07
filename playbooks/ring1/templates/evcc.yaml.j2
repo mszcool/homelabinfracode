@@ -184,11 +184,20 @@ vehicles:
 {%   if vehicle.title is defined %}
     title: {{ vehicle.title }}
 {%   endif %}
-{%   if vehicle.user is defined %}
+{%   if vehicle.template not in ['polestar', 'polestar-data-portal'] and vehicle.user is defined %}
     user: {{ vehicle.user }}
 {%   endif %}
-{%   if vehicle.password is defined %}
+{%   if vehicle.template not in ['polestar', 'polestar-data-portal'] and vehicle.password is defined %}
     password: {{ vehicle.password }}
+{%   endif %}
+{%   if vehicle.clientId is defined %}
+    clientid: {{ vehicle.clientId | to_json }}
+{%   endif %}
+{%   if vehicle.clientSecret is defined %}
+    clientsecret: {{ vehicle.clientSecret | to_json }}
+{%   endif %}
+{%   if vehicle.accountId is defined %}
+    accountid: {{ vehicle.accountId | to_json }}
 {%   endif %}
 {%   if vehicle.vin is defined %}
     vin: {{ vehicle.vin }}
