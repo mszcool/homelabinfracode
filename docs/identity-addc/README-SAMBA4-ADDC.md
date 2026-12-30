@@ -2,11 +2,19 @@
 
 > **Context**: This is the comprehensive deployment and operations guide for the Samba4 AD DC. For the master setup workflow, see [Ring 0 Setup — Samba4 AD DC](../04-ring0-setup.md#4-samba4-active-directory-domain-controller-setup). For ongoing identity management, see [Ring 0a — Identity Configuration](../05-ring0a-automated.md#4-continuous-identity-configuration).
 >
-> **Path conventions**: This document uses the current directory-based inventory model (`configs/envbase/` + `configs.private/envprod/inventory/`). Secrets are managed via 1Password. See [Architecture](../02-architecture.md) for the full inventory model.
+> **Path conventions**: Run examples from the repository root. Replace `<env>` and `<ring0-workspace>` with values for the same environment. Use `configs/envbase/` plus `configs.private/<env>/inventory/`; the public `configs/envtest/inventory/` is a sample overlay. Secrets are managed via 1Password.
 
 ## Overview
 
-This guide provides complete automation for deploying a Samba 4 based Active Directory Domain Controller (ADDC) in an Incus virtual machine within your Ring0 infrastructure. The setup is fully automated using Terraform for VM provisioning and Ansible for Samba 4 configuration.
+Initial deployment is **semi-automated**. Terraform provisions the Ring 0 VM and Ansible provisions one new AD forest. The operator selects and reviews the configuration, authorizes each change, and verifies the resulting domain. Adding a replica DC or joining an existing forest is not implemented by the Samba setup playbook.
+
+| Step | Ring | Responsibility |
+| --- | --- | --- |
+| Select environment, review inventory and authorize vault access | Ring 0 | Manual |
+| Review the plan and provision the VM | Ring 0 | Manual approval; Terraform creates and configures the VM |
+| Reserve the VM's DHCP address | Ring 0a | Operator supplies and verifies the reservation; UniFi playbook reconciles it |
+| Bootstrap the AD DC and verify it | Ring 0 | Ansible installs and provisions; operator verifies DNS, Kerberos, LDAP and SMB |
+| Maintain identities | Ring 0a | Operator reviews inventory changes; `identity-lifecycle.yaml` applies them |
 
 ## Architecture
 
@@ -16,7 +24,7 @@ This guide provides complete automation for deploying a Samba 4 based Active Dir
 ├────────────────────────────────────────────────────────────┤
 │                                                            │
 │  ┌───────────────────────┐      ┌──────────────────────┐   │
-│  │   Mikrotik Router     │      │   Incus Cluster      │   │
+│  │   Network Gateway     │      │   Incus Cluster      │   │
 │  │  (DNS Forwarder)      │◄────►│  (compute hosts)     │   │
 │  │   10.0.0.1            │      │                      │   │
 │  └───────────────────────┘      │  ┌────────────────┐  │   │
@@ -35,7 +43,7 @@ This guide provides complete automation for deploying a Samba 4 based Active Dir
 
 1. **Terraform Infrastructure**: 
    - Existing Incus cluster with configured remotes
-   - Ring0 Terraform workspace in `/home/mszcool/src/personal/homelabinfracode/terraform`
+   - The intended environment's Ring 0 workspace in `terraform/`
 
 2. **Ansible Environment**:
    - Ansible 2.9+ installed locally
@@ -43,87 +51,53 @@ This guide provides complete automation for deploying a Samba 4 based Active Dir
    - SSH key configured for authentication
 
 3. **Network Requirements**:
-   - Static IP assignment via router DHCP reservation using MAC address `00:16:3e:11:00:10`
-   - DNS forwarder accessible (typically your Mikrotik router at `10.0.0.1`)
+   - DHCP reservation for the VM's configured MAC
+   - Reachable DNS forwarder for the intended environment
    - Adequate network connectivity and bandwidth
 
 4. **Incus Configuration**:
-   - Incus cluster with `prodlayer0` project
-   - `production` profile available
-   - `phys-br` network bridge configured
-   - `incus-instances` storage pool available
+   - Incus remote, project, profile, network and storage pool matching the selected environment
 
 ## Quick Start
 
 ### Step 1: Customize the Configuration
 
-Edit the group variables for the identity provider:
-
-```bash
-vi configs/envbase/group_vars/identityprovider/vars.yaml
-```
-
-Key customization points:
-- `hostname`: Change from `dc1` to your preferred hostname (max 15 characters)
-- `samba4_addc.realm`: Change `YOURLAB.LOCAL` to your DNS domain in uppercase
-- `samba4_addc.domain`: Change `YOURLAB.LOCAL` to your NetBIOS domain (15 chars max, no dots)
-- `samba4_addc.dns_domain`: Change `yourlab.local` to your DNS domain
-- `samba4_addc.ip_address`: Set to the static IP you'll assign in your router
-- `samba4_addc.dns_forwarders`: Update with your router's IP address
+Read the [shared identity variables](../../configs/envbase/group_vars/identityprovider/identity-samba4-addc.yaml).
+Set environment-specific seeds in `inventory/group_vars/all/common-seeds.yaml`
+and `inventory/group_vars/identityprovider/identity-samba4-addc.yaml` in the
+overlay. Confirm `localdomain`, `ad_domain_short` (the NetBIOS domain), and
+`ip_plan_hosts.samba4_addc` agree with the inventory host and DHCP reservation.
+Keep the VM's MAC and network consistent with that reservation.
 
 ### Step 2: Start 1Password Session
 
-Secrets (admin password, DNS forwarders) are resolved from 1Password at runtime:
-
-```bash
-eval $(./scripts/op-session.sh 2h prod)
-```
-
-See [Environment Setup](../03-environment-setup.md) for 1Password configuration details.
+The Ansible admin password is resolved from 1Password at runtime.
+See [Environment Setup](../03-environment-setup.md) for vault configuration.
+Explicitly select the corresponding `test` or `prod` argument to
+`scripts/op-session.sh` and request `read` access for secret lookups.
 
 ### Step 3: Provision the VM with Terraform
 
-Navigate to your Terraform workspace and apply the configuration:
+Initialize Terraform if needed, select the intended workspace, and review the
+whole plan before authorizing any change:
 
 ```bash
-cd terraform
-
-# Initialize Terraform (if not already done)
-terraform init
-
-# Review the Terraform plan
-terraform plan -var-file=../configs.private/envprod/ring0.tfvars
-
-# Apply the configuration to create the VM
-terraform apply -var-file=../configs.private/envprod/ring0.tfvars
+terraform -chdir=terraform init
+terraform -chdir=terraform workspace select "<ring0-workspace>"
+terraform -chdir=terraform plan -var-file="../configs.private/<env>/ring0.tfvars"
 ```
 
-Terraform will:
-- Create the `samba4-addc` virtual machine
-- Allocate 2 CPU cores and 4GB memory
-- Attach a 64GB system disk
-- Configure the network interface with MAC address `00:16:3e:11:00:10`
-- Set boot autostart
-
-Wait for the VM to be created and running, then note the VM's IP address.
+Review the target remote, project, VM sizing, NIC and MAC. Once approved,
+apply using the same workspace and var file. Wait for the VM to boot.
 
 ### Step 4: Configure Static IP in Your Router
 
 Before running Ansible, ensure your router has a DHCP reservation for the AD DC:
 
-**Mikrotik Configuration Example:**
-```
-IP → DHCP Server → Leases
-- Add new DHCP reservation
-- MAC Address: 00:16:3e:11:00:10
-- Address: 10.0.0.10 (or your chosen static IP)
-- Server: default-dhcp
-```
-
-Verify the VM has obtained the correct IP:
-```bash
-incus info samba4-addc --remote incus.aoostar.yourlab.local
-```
+For UniFi, manage the reservation in `devices_mapped` under
+`inventory/group_vars/network_fabric/networking-foundation.yaml` in the
+overlay. See [Ring 0a — Add a device reservation](../05-ring0a-automated.md#common-day-2-tasks).
+Verify the VM obtained the expected IP before proceeding.
 
 ### Step 5: Run the Ansible Playbook
 
@@ -132,17 +106,32 @@ Once the VM is running and has the correct static IP, configure Samba4:
 ```bash
 # Run the identity setup playbook with directory-based inventory
 ansible-playbook \
-  -i configs/envbase/ -i configs.private/envprod/inventory/ \
+  -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   playbooks/ring0/identity-samba4-addc-setup.yaml
 ```
 
 The playbook will:
-1. **System Preparation**: Update packages, set hostname, configure /etc/hosts
-2. **Install Packages**: Install Samba 4, Kerberos, BIND DNS, and dependencies
+1. **System Preparation**: Set hostname and configure `/etc/hosts`
+2. **Install Packages**: Install Ubuntu's Samba, Kerberos, and other dependencies
 3. **Configure NTP**: Set up time synchronization with external servers
 4. **Provision AD**: Run `samba-tool domain provision` to create the AD forest
 5. **Post-Configuration**: Set up Kerberos, DNS resolver, and service startup
-6. **Verification**: Test DNS SRV records and connectivity
+6. **Verification**: Test DNS and connectivity; use the [deployment checklist](SAMBA4-DEPLOYMENT-CHECKLIST.md) for operator checks
+
+## Package version and maintenance
+
+Samba is installed from the configured **Ubuntu 24.04 LTS distribution
+repositories**. The [Ring 0 setup playbook](../../playbooks/ring0/identity-samba4-addc-setup.yaml)
+uses `state: present`, not a Samba version pin or a package upgrade task.
+Record `samba --version` on the target; a generic `4.x` check does not identify
+the Ubuntu package or its patch level.
+
+The repository does not document a tested Samba package upgrade or rollback.
+Before scheduling maintenance, verify that a backup can be restored and
+rehearse the intended Ubuntu package update on a representative non-production
+DC. Compare service health, AD DNS and LDAP, Kerberos ticket acquisition, and
+SMB access before and after. Do not use a bulk package upgrade to recover a
+failed install, or rerun first-time domain provisioning as an upgrade.
 
 ## Deployment Components
 
@@ -152,7 +141,7 @@ The playbook will:
 configs/envbase/
 ├── group_vars/
 │   └── identityprovider/       # Samba4 AD DC group variables
-configs.private/envprod/
+configs.private/<env>/
 ├── ring0.tfvars                    # Terraform VM definition
 └── inventory/                      # Host-to-group assignments
 
@@ -259,7 +248,9 @@ tail -f /var/log/auth.log | grep krb5
 
 ## Domain Member Configuration
 
-Once the AD DC is operational, configure domain members:
+Joining member hosts is not implemented by the Ring 0 setup or Ring 0a
+lifecycle playbooks. The commands below are illustrative only; follow the
+member OS's documentation, including its DNS and Kerberos prerequisites.
 
 ### On a Domain Member
 
@@ -280,6 +271,11 @@ net ads testjoin
 ```
 
 ## Backup and Recovery
+
+The commands below are historical file-copy examples, **not** a verified
+AD-consistent backup or restore procedure. Use an AD-aware backup and
+verify recovery in isolation before relying on it for maintenance. Do
+not extract file copies over a running domain controller.
 
 ### Backup Critical Data
 

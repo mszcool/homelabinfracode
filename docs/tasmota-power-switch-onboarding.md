@@ -3,6 +3,7 @@
 Step-by-step procedure to onboard a Tasmota-flashed power switch (e.g. Sonoff, Shelly w/ Tasmota) into the homelab, including MQTT integration, static IP assignment and (optional) power-measurement calibration.
 
 > Scope: applies to any Tasmota device acting as a relay/switch (with or without energy monitoring). Assumes the device is already flashed with Tasmota firmware.
+> In inventory paths, replace `<env>` with the intended environment. The current network workflow uses UniFi.
 
 ---
 
@@ -35,7 +36,7 @@ Use values from the homelab inventory:
 
 | Field | Source |
 |---|---|
-| **Host** | IP of the MQTT broker from `configs.private/envprod/inventory/group_vars/mainrouter/networking-foundation.yaml` (the mosquitto broker entry) |
+| **Host** | `ip_plan_hosts.mqtt_broker` in the selected environment's `inventory/group_vars/all/common-seeds.yaml`; the broker reservation in `group_vars/network_fabric/networking-foundation.yaml` references this value |
 | **Port** | `1883` (default, unless overridden in inventory) |
 | **User** | MQTT user defined in `apps-mosquitto-configuration.yaml` |
 | **Password** | Corresponding password from 1Password / vault |
@@ -67,13 +68,10 @@ In the Tasmota web UI → **Configuration → Configure Other**:
 Assign a **static DHCP reservation** by MAC address (preferred over Tasmota-side static IP).
 
 1. Read the device MAC from Tasmota → **Information** page (`STA MAC`).
-2. Open `configs.private/envprod/inventory/group_vars/mainrouter/networking-foundation.yaml`.
-3. Add an entry under the `iot-devices` group with:
-   - `name`: device topic / hostname
-   - `mac`: MAC address
-   - `ip`: chosen static IP from the IoT subnet range
-4. Re-run the relevant networking playbook to push the reservation to the router/DHCP server.
-5. Reboot the Tasmota — confirm it now holds the static IP.
+2. Open `configs.private/<env>/inventory/group_vars/network_fabric/networking-foundation.yaml`.
+3. Under `devices_mapped`, find the group for the target IoT zone and add a `members` entry. Set `alias` to the device topic or hostname, `static_dhcp.mac` to the STA MAC, and `static_dhcp.ip` to an unused reservation IP in that zone. Add `dns_names` if needed.
+4. Reconcile the reservation with [`playbooks/ring0a/networking-unifi-continuous-configure-all.yaml`](../playbooks/ring0a/networking-unifi-continuous-configure-all.yaml) (**Ring 0a**), using `configs/envbase/` plus the intended environment overlay. This playbook reconciles the configured fabric, not just the new reservation. See [Ring 0a — Continuous UniFi Network Fabric Configuration](05-ring0a-automated.md#1-continuous-unifi-network-fabric-configuration).
+5. Reboot the Tasmota — confirm it now holds the reserved IP.
 
 ---
 
@@ -135,7 +133,7 @@ PowerOnState 0
 - [ ] Device joined target Wi-Fi and reachable on its static IP.
 - [ ] MQTT `tele/STATE` messages visible on the broker.
 - [ ] Web admin password set and stored in vault.
-- [ ] MAC + static IP entry added to `networking-foundation.yaml` under `iot-devices`.
+- [ ] STA MAC and reserved IP added under the correct `devices_mapped` group and reconciled to UniFi.
 - [ ] (If applicable) `Status 8` readings match reference meter for two different loads.
 - [ ] `PowerOnState` set appropriately for the load type.
 
@@ -143,7 +141,7 @@ PowerOnState 0
 
 ## References
 
-- Broker / network inventory: [configs.private/envprod/inventory/group_vars/mainrouter/networking-foundation.yaml](../configs.private/envprod/inventory/group_vars/mainrouter/networking-foundation.yaml)
-- Mosquitto user config: `apps-mosquitto-configuration.yaml` (inventory)
-- MQTT topic translation: [homelab.mqtt-topics-translator](../../homelab.mqtt-topics-translator/README.md)
+- Network inventory schema: [public sample reservations](../configs/envtest/inventory/group_vars/network_fabric/networking-foundation.yaml)
+- Mosquitto user config: [`apps-mosquitto-configuration.yaml`](../configs/envbase/group_vars/incus_scope/apps-mosquitto-configuration.yaml) and the selected environment override
+- MQTT topic translation: `homelab.mqtt-topics-translator`, a separate repository
 - Tasmota commands reference: https://tasmota.github.io/docs/Commands/

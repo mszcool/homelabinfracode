@@ -56,10 +56,11 @@ Ring 1 contains services that are essential for day-to-day homelab operations bu
 
 - **Kubernetes cluster (k3s)**: Container orchestration for workloads
 - **MQTT message brokers**: Event-driven communication backbone
+- **evcc and the MQTT translator**: Energy management and MQTT topic translation
 - **Security Token Services**: OAuth/OIDC providers like Authentik for SSO
 - **Home Assistant**: Home automation hub
 
-Ring 1 services depend on Ring 0 for compute (VMs on Incus), storage (NFS/SMB mounts from TrueNAS), networking (VLANs and firewall rules from MikroTik), and identity (AD accounts from Samba4).
+Ring 1 services depend on Ring 0 for compute (VMs on Incus), storage (NFS/SMB mounts from TrueNAS), networking (VLANs and firewall rules from UniFi), and identity (AD accounts from Samba4).
 
 ### Ring 2 — Non-Essential Applications
 
@@ -107,6 +108,8 @@ Ring 1 (k3s)       --> Ring 2 (utility container)        VIOLATION
 ```
 
 ## Idempotency
+
+With identical inputs and after convergence, expect a second Ansible run to report `changed=0` on exercised hosts and a follow-up Terraform plan to report no changes. Document intentional exceptions such as explicit rotation or maintenance; skipped or unexercised targets do not establish idempotency.
 
 All automation — Ansible playbooks and Terraform modules — must be **as idempotent as possible**:
 

@@ -1,6 +1,6 @@
 # Ring 1 — Essential Operations Services
 
-> **Status**: Ring 1 is under active development. This document outlines the current state and planned services.
+> Operator runbook. Select `ENV_DIR`, the matching Ring 1 `RING_WORKSPACE`, and vault session using [Environment Setup](03-environment-setup.md#step-7-configure-1password-cli).
 
 Ring 1 contains services that are essential for day-to-day homelab operations. They are built **on top of** Ring 0 infrastructure (compute, storage, networking, identity) and are either virtualized or containerized — never bare metal.
 
@@ -10,22 +10,20 @@ Ring 1 respects the [layer inversion principle](01-principles.md): these service
 
 ### Kubernetes Cluster (k3s)
 
-The only Ring 1 playbook currently implemented deploys a lightweight k3s Kubernetes cluster:
+The k3s playbook deploys a lightweight Kubernetes cluster:
 
 ```bash
-eval $(./scripts/op-session.sh 2h prod)
+terraform -chdir=terraform workspace select "${RING_WORKSPACE:?select the matching workspace}" &&
+    terraform -chdir=terraform plan -var-file="../${ENV_DIR:?select an environment overlay}/ring1.tfvars"
+```
 
-# Provision Ring 1 VMs and containers with Terraform
-cd terraform
-terraform workspace select ring1
-terraform plan -var-file="../configs.private/envprod/ring1.tfvars"
-terraform apply -var-file="../configs.private/envprod/ring1.tfvars"
-cd ..
+Review the Ring 1 plan and confirm the targets before applying separately using the same workspace and var-file. When the cluster nodes are ready:
 
+```bash
 # Deploy k3s cluster
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring1/create-k8s-cluster.yaml
 ```
 
@@ -50,14 +48,10 @@ To reinstall k3s on existing nodes:
 ```bash
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring1/create-k8s-cluster.yaml \
     -e force_install=true
 ```
-
-## Planned Services
-
-The following Ring 1 services are planned but not yet implemented:
 
 ### MQTT Message Broker (Mosquitto)
 
@@ -65,13 +59,12 @@ The following Ring 1 services are planned but not yet implemented:
 - **Deployment**: Docker/OCI container on Incus via Terraform (`docker_containers` in `ring1.tfvars`)
 - **Image**: `docker:library/eclipse-mosquitto:2`
 - **Dependencies**: Ring 0 (networking, compute)
-- **Status**: Defined in `configs.private/envprod/ring1.tfvars`, deployed via `terraform workspace select ring1 && terraform apply`
+- **Configuration**: [Mosquitto playbook](../playbooks/ring1/apps-mosquitto-configure.yaml)
 
-### Security Token Service (Authentik)
+### evcc and MQTT translator
 
-- **Purpose**: OAuth 2.0 / OpenID Connect SSO provider
-- **Deployment**: Container on k3s
-- **Dependencies**: Ring 0 (identity from Samba4 AD, compute, storage for database)
+- **evcc** manages energy and charging. Configure it with the [evcc playbook](../playbooks/ring1/apps-evcc-configure.yaml). It needs Ring 0 networking and compute; when MQTT is configured it also uses a broker.
+- **MQTT translator** maps configured MQTT topics and requires a broker. Configure it with the [MQTT translator playbook](../playbooks/ring1/apps-mqtttranslator-configure.yaml). Both configuration plays address Incus guests, so verify the selected remote, project and instance.
 
 ### Home Assistant
 
@@ -119,6 +112,10 @@ ha_internal_url: "https://test.homeassistant.{{ localdomain }}:8123"
 Re-running the playbook after changing `ssl_cert_names` or `ha_tls_validity_days` triggers re-issuance via the shared `tasks/pki/issue-cert-stepca.yaml` primitive (described below).
 
 ---
+
+## Planned Services
+
+**Authentik** is planned as an OAuth 2.0 / OpenID Connect provider on k3s, using Ring 0 identity and storage.
 
 ## Shared Primitives — `playbooks/tasks/pki/`
 

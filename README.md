@@ -53,9 +53,9 @@ Additional reference material for specific subsystems:
 ```
 ├── configs/                  # Public sample configurations
 │   ├── envbase/              # Base inventory (group hierarchy + group_vars)
-│   ├── envtest/              # Test environment (tfvars + host inventory)
+│   ├── envtest/              # Public sample tfvars and inventory
 │   └── incus/                # Incus preseed and profile templates
-├── configs.private/          # Production configs (Git submodule, not public)
+├── configs.private/          # Local dev and production overlays (private submodule)
 ├── docs/                     # All detailed documentation
 ├── playbooks/
 │   ├── all-base/             # Cross-ring: bootstrap and upgrade
@@ -65,30 +65,15 @@ Additional reference material for specific subsystems:
 │   ├── ring2/                # Application services
 │   └── tasks/                # Shared task includes
 ├── scripts/                  # Helper scripts (1Password sessions, validation, certs)
-├── terraform/                # Terraform root module + VM module
-│   └── modules/vm/           # Reusable VM provisioning module
+├── terraform/                # Terraform root module and reusable VM/OCI modules
 └── virtualmachines/          # Legacy/alternate VM configs (Hyper-V, Incus)
 ```
 
 ## Quick Start
 
-```bash
-# 1. Prepare the Ansible control host
-./initAnsibleHost.sh
+Start with [Environment Setup](docs/03-environment-setup.md) and select the [environment](docs/02-architecture.md#environments) explicitly. Use the public fixture to read examples and the local dev overlay for integration tests run by the operator or the dev test runner agent. For provisioning, follow the [Terraform Quick Start](docs/terraform/QUICKSTART.md). For configuration, consult the affected ring runbook before selecting any live targets.
 
-# 2. Start a 1Password session
-eval $(./scripts/op-session.sh 2h prod)
-
-# 3. Run a playbook (example: continuous router config)
-ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ \
-    playbooks/ring0a/networking-mikrotik-continuous-configure-all.yaml
-
-# 4. Run Terraform (example: Ring 0 VMs)
-cd terraform
-terraform init
-terraform plan -var-file="../configs.private/envprod/ring0.tfvars"
-terraform apply -var-file="../configs.private/envprod/ring0.tfvars"
-```
+The [Copilot agents](.github/agents/) can plan, build, review, and test changes. Only the dev test runner runs live commands, and only against `envlocaldev`. Production operations stay with the operator.
 
 ## License
 

@@ -1,8 +1,10 @@
 # Samba4 Active Directory Domain Controller — Implementation Summary
 
-> **Context**: This is a reference document for the Samba4 AD DC subsystem. For the master setup workflow, see [Ring 0 Setup — Samba4 AD DC](../04-ring0-setup.md#4-samba4-active-directory-domain-controller-setup). For ongoing identity management, see [Ring 0a — Identity Configuration](../05-ring0a-automated.md#4-continuous-identity-configuration).
->
-> **Path conventions**: This document may reference legacy paths. The current layout uses directory-based inventory (`configs/envbase/` + `configs.private/envprod/inventory/`) and environment-specific tfvars (`configs.private/envprod/ring0.tfvars` or `configs/envtest/ring0.tfvars`). See [Architecture](../02-architecture.md) for the full inventory model.
+> **Historical record — not a runbook.** This describes the original deployment
+> and includes superseded inventory paths, MikroTik networking and setup
+> assumptions. Use the [current setup guide](../README-SAMBA4-ADDC.md) and
+> [Ring 0a identity workflow](../../05-ring0a-automated.md#4-continuous-identity-configuration)
+> for operational instructions.
 
 ## Overview
 
@@ -43,12 +45,12 @@ A fully-automated solution for deploying a Samba4 Active Directory Domain Contro
 
 ### Documentation
 
-See [INDEX.md](./INDEX.md) for the full documentation map:
+See [INDEX.md](../INDEX.md) for the full documentation map:
 
-- [README-SAMBA4-ADDC.md](./README-SAMBA4-ADDC.md) — Comprehensive deployment and operations guide
-- [SAMBA4-ADDC-QUICKREF.md](./SAMBA4-ADDC-QUICKREF.md) — Quick reference for experienced users
-- [SAMBA4-ADDC-EXAMPLES.md](./SAMBA4-ADDC-EXAMPLES.md) — 6 example configurations
-- [SAMBA4-DEPLOYMENT-CHECKLIST.md](./SAMBA4-DEPLOYMENT-CHECKLIST.md) — Step-by-step deployment checklist
+- [README-SAMBA4-ADDC.md](../README-SAMBA4-ADDC.md) — Deployment and operations guide
+- [SAMBA4-ADDC-QUICKREF.md](../SAMBA4-ADDC-QUICKREF.md) — Quick reference
+- [SAMBA4-ADDC-EXAMPLES.md](../SAMBA4-ADDC-EXAMPLES.md) — Historical examples
+- [SAMBA4-DEPLOYMENT-CHECKLIST.md](../SAMBA4-DEPLOYMENT-CHECKLIST.md) — Operator checklist
 
 ## Key Features
 
@@ -101,10 +103,8 @@ eval $(./scripts/op-session.sh 2h prod)
 ```
 
 ### 3. VM Provisioning (10-15 minutes)
-```bash
-cd terraform
-terraform apply -var-file=../configs.private/envprod/ring0.tfvars
-```
+Terraform created the VM using the Ring 0 var file. See the current guide for
+the repository-root invocation and workspace selection.
 
 ### 4. Network Configuration (5 minutes)
 - Add DHCP reservation in Mikrotik for MAC `00:16:3e:11:00:10`
@@ -225,18 +225,18 @@ kinit administrator
 
 ## Next Steps
 
-1. **Review** the [master setup guide](../04-ring0-setup.md#4-samba4-active-directory-domain-controller-setup)
+1. **Review** the [master setup guide](../../04-ring0-setup.md#4-samba4-active-directory-domain-controller-setup)
 2. **Customize** group variables in `configs/envbase/group_vars/identityprovider/`
 3. **Deploy** the VM with Terraform
 4. **Configure** the AD DC with Ansible
 5. **Verify** DNS and Kerberos functionality
-6. **Manage users/groups** via [Ring 0a identity lifecycle](../05-ring0a-automated.md#4-continuous-identity-configuration)
+6. **Manage users/groups** via [Ring 0a identity lifecycle](../../05-ring0a-automated.md#4-continuous-identity-configuration)
 
 ## Troubleshooting Resources
 
-- [Full Troubleshooting Guide](./README-SAMBA4-ADDC.md#troubleshooting)
-- [Quick Reference Troubleshooting](./SAMBA4-ADDC-QUICKREF.md#troubleshooting)
-- [Example Configurations](./SAMBA4-ADDC-EXAMPLES.md#troubleshooting-by-scenario)
+- [Full Troubleshooting Guide](../README-SAMBA4-ADDC.md#troubleshooting)
+- [Quick Reference Troubleshooting](../SAMBA4-ADDC-QUICKREF.md#troubleshooting)
+- [Example Configurations](../SAMBA4-ADDC-EXAMPLES.md#troubleshooting-by-scenario)
 - [Samba Official Wiki](https://wiki.samba.org/index.php/Samba_AD_DC_Troubleshooting)
 
 ## Support & Documentation

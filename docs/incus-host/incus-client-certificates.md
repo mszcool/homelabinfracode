@@ -4,6 +4,11 @@
 
 Complete guide for managing TLS client certificates for secure remote access to Incus servers.
 
+In examples, replace `<env>` with the intended environment. Use `configs/envbase/`
+plus `configs.private/<env>/inventory/` for private environments. The public
+sample overlay is `configs/envtest/inventory/`. Select the matching local
+Incus client profile before using the helper; see [Helper Script Usage](#helper-script-usage).
+
 ---
 
 ## Table of Contents
@@ -29,7 +34,7 @@ Complete guide for managing TLS client certificates for secure remote access to 
 
 Incus uses TLS client certificates for authentication and authorization. This system allows you to:
 
-- **Store public certificates** in Git (in `configs.private/envprod/incus/trusted-client-certs/`)
+- **Store only public certificates** and their inventory references in the appropriate configuration repository (for private environments, `configs.private/<env>/incus/trusted-client-certs/`)
 - **Keep private keys secure** in your password manager (KeePass, 1Password, etc.)
 - **Restrict client access** to specific projects (default, production, etc.)
 - **Automate certificate deployment** via Ansible
@@ -94,14 +99,14 @@ Incus uses TLS client certificates for authentication and authorization. This sy
 # → Import files into KeePass/1Password, then delete backup folder
 
 # 3. Save public cert to file
-./scripts/manage-incus-client-certs.sh extract > \
-  configs.private/envprod/incus/trusted-client-certs/my-workstation.crt
+./scripts/manage-incus-client-certs.sh \
+  --repo-root "configs.private/<env>/incus" extract my-workstation
 
 # 4. Add to inventory (edit host-incus-cluster.yaml)
 # Add under incus_trusted_clients: section
 
 # 5. Deploy to servers
-ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ \
+ansible-playbook -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   playbooks/ring0a/host-incus-update.yaml
 
 # 6. Configure remote
@@ -123,7 +128,9 @@ homelabinfracode/
 │       └── group_vars/incus_scope/
 │           └── host-incus-cluster.yaml      # Inventory config (includes cert config)
 │
-├── configs.private/envprod/
+├── configs.private/<env>/
+│   ├── inventory/group_vars/incus_scope/
+│   │   └── host-incus-cluster.yaml        # Environment paths or trust list override
 │   └── incus/
 │       └── trusted-client-certs/            # Public certificate files
 │           ├── README.md
@@ -131,16 +138,16 @@ homelabinfracode/
 │           └── ci-pipeline-production.crt
 │
 ├── playbooks/
-│   ├── ring0a/
-│   │   └── host-incus-update.yaml           # Main playbook (auto includes certs)
-│   └── tasks/
-│       └── host-incus-manage-client-cert-tasks.yaml
+│   └── ring0a/
+│       ├── host-incus-update.yaml           # Main playbook (auto includes certs)
+│       └── tasks/
+│           └── host-incus-manage-client-cert-tasks.yaml
 │
 ├── scripts/
 │   └── manage-incus-client-certs.sh         # Helper script
 │
 └── docs/
-    └── incus-client-certificates.md         # This file
+    └── incus-host/incus-client-certificates.md # This file
 
 Client Machine:
 ~/.config/incus/
@@ -159,22 +166,21 @@ Incus Certificates/
 
 ### Inventory Configuration
 
-**File:** `configs/envbase/group_vars/incus_scope/host-incus-cluster.yaml`
+The [shared `incus_scope` variables](../../configs/envbase/group_vars/incus_scope/host-incus-cluster.yaml)
+define `incus_trusted_clients` and refer to `incus_cert_*` variables supplied by
+the overlay. Set those paths in the intended profile or override the entire
+`incus_trusted_clients` list in the environment's `inventory/group_vars/incus_scope/host-incus-cluster.yaml`.
+A list override replaces the base list, so include any entries that must continue
+to be managed. In a `group_vars` file put `incus_trusted_clients` at the top level:
 
 ```yaml
-all:
-  vars:
-    # ... other configuration ...
-    
-    # Trusted client certificates for remote Incus access
-    incus_trusted_clients:
-      - name: "unique-client-name"              # Required: Unique identifier
-        description: "Human readable desc"      # Required: What/who is this client
-        certificate_file: "incus/trusted-client-certs/client-name.crt"  # Required: Path to cert file
-        restricted: true                        # Optional: Default false (full access)
-        projects:                               # Optional: List of allowed projects
-          - "default"                           # Empty or omit for all projects
-          - "production"
+incus_trusted_clients:
+  - name: "unique-client-name"
+    description: "Human readable description"
+    certificate_file: "../../configs.private/<env>/incus/trusted-client-certs/client-name.crt"
+    restricted: true
+    projects:
+      - "default"
 ```
 
 ### Parameters
@@ -183,7 +189,7 @@ all:
 |-----------|----------|------|-------------|
 | `name` | Yes | string | Unique identifier for the certificate in Incus |
 | `description` | Yes | string | Human-readable description for documentation |
-| `certificate_file` | Yes | string | Relative path from `configs.private/envprod/` to the certificate file |
+| `certificate_file` | Yes | string | Path relative to `playbooks/ring0a/` (`playbook_dir`), not to the inventory or environment root |
 | `restricted` | No | boolean | `false` (default) = full admin access; `true` = limited to specified projects |
 | `projects` | No | array | List of project names this certificate can access. Empty = all projects (when `restricted: false`) |
 
@@ -238,65 +244,64 @@ Then:
 ### Step 3: Save Public Certificate to File
 
 ```bash
-./scripts/manage-incus-client-certs.sh extract > \
-  configs.private/envprod/incus/trusted-client-certs/workstation-admin-mszcool.crt
+./scripts/manage-incus-client-certs.sh \
+  --repo-root "configs.private/<env>/incus" extract workstation-admin-mszcool
 ```
 
 This saves the public certificate as a file in your repository.
 
 ### Step 4: Add Certificate to Inventory
 
-Edit your environment inventory (e.g., `configs/envbase/group_vars/incus_scope/host-incus-cluster.yaml`):
+Edit the selected environment overlay as shown in [Inventory Configuration](#inventory-configuration):
 
 ```yaml
-all:
-  vars:
-    # ... existing configuration ...
-    
-    incus_trusted_clients:
-      - name: "workstation-admin-mszcool"
-        description: "Mario's admin workstation - full access"
-        certificate_file: "incus/trusted-client-certs/workstation-admin-mszcool.crt"
-        restricted: false
-        projects: []
+incus_trusted_clients:
+  - name: "workstation-admin"
+    description: "Admin workstation - full access"
+    certificate_file: "../../configs.private/<env>/incus/trusted-client-certs/workstation-admin-mszcool.crt"
+    restricted: false
+    projects: []
 ```
 
 For restricted access:
 
 ```yaml
-      - name: "ci-pipeline-production"
-        description: "CI/CD pipeline for production deployments"
-        certificate_file: "incus/trusted-client-certs/ci-pipeline-production.crt"
-        restricted: true
-        projects:
-          - "production"
+  - name: "ci-pipeline"
+    description: "CI/CD pipeline for the selected project"
+    certificate_file: "../../configs.private/<env>/incus/trusted-client-certs/ci-pipeline.crt"
+    restricted: true
+    projects:
+      - "<project>"
 ```
 
-### Step 5: Commit to Git
+### Step 5: Review what is safe to track
 
-```bash
-git add configs/envbase/group_vars/incus_scope/host-incus-cluster.yaml
-git add configs.private/envprod/incus/trusted-client-certs/workstation-admin-mszcool.crt
-git commit -m "Add admin workstation certificate for Incus remote access"
-git push
-```
+Only track the public X.509 `.crt` and inventory reference in the
+environment's configuration repository. Never track `client.key`, any PEM
+containing a private key, or a certificate backup directory. Keep the
+working private key on the client with restricted permissions, store its
+backup in the password manager, and remove the local backup copy after
+verifying the import. Check the file contents before staging; an extension
+does not guarantee a file is public.
 
 ### Step 6: Deploy Certificates to Servers
 
 ```bash
 # Deploy to all Incus servers
 ansible-playbook \
-  -i configs/envbase/ -i configs.private/envprod/inventory/ \
+  -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   playbooks/ring0a/host-incus-update.yaml
 
 # Or deploy to a single server
 ansible-playbook \
-  -i configs/envbase/ -i configs.private/envprod/inventory/ \
+  -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   playbooks/ring0a/host-incus-update.yaml \
-  --limit incus[0]
+  --limit "<incus-inventory-host>"
 ```
 
-Certificate management is automatically included in the update playbook.
+Certificate management is included in the update playbook. This is a host
+maintenance playbook, not a certificate-only action; it also reconciles
+host settings and enforces the environment's change-level policy.
 
 ### Step 7: Configure Remote on Client
 
@@ -341,7 +346,7 @@ incus list
 ```yaml
 - name: "workstation-admin-mszcool"
   description: "Mario's admin workstation"
-  certificate_file: "incus/trusted-client-certs/workstation-admin-mszcool.crt"
+  certificate_file: "../../configs.private/<env>/incus/trusted-client-certs/workstation-admin-mszcool.crt"
   restricted: false
   projects: []
 ```
@@ -358,7 +363,7 @@ incus list
 ```yaml
 - name: "github-actions-ci"
   description: "GitHub Actions CI/CD pipeline"
-  certificate_file: "incus/trusted-client-certs/github-actions-ci.crt"
+  certificate_file: "../../configs.private/<env>/incus/trusted-client-certs/github-actions-ci.crt"
   restricted: true
   projects:
     - "production"
@@ -376,7 +381,7 @@ incus list
 ```yaml
 - name: "dev-alice-workstation"
   description: "Alice's development workstation"
-  certificate_file: "incus/trusted-client-certs/dev-alice-workstation.crt"
+  certificate_file: "../../configs.private/<env>/incus/trusted-client-certs/dev-alice-workstation.crt"
   restricted: true
   projects:
     - "default"
@@ -394,7 +399,7 @@ incus list
 ```yaml
 - name: "automation-scripts"
   description: "Automation and maintenance scripts"
-  certificate_file: "incus/trusted-client-certs/automation-scripts.crt"
+  certificate_file: "../../configs.private/<env>/incus/trusted-client-certs/automation-scripts.crt"
   restricted: true
   projects:
     - "default"
@@ -431,7 +436,7 @@ export INCUS_CONF="$HOME/incus/ring1"
 ./scripts/manage-incus-client-certs.sh generate <client-name>
 
 # Extract public certificate
-./scripts/manage-incus-client-certs.sh extract
+./scripts/manage-incus-client-certs.sh --repo-root "configs.private/<env>/incus" extract "<client-name>"
 
 # Backup to password manager
 ./scripts/manage-incus-client-certs.sh backup
@@ -457,8 +462,8 @@ export INCUS_CONF="$HOME/incus/ring1"
 # Follow instructions, then delete backup folder
 
 # Extract and save certificate
-./scripts/manage-incus-client-certs.sh extract > \
-  configs.private/envprod/incus/trusted-client-certs/workstation-admin-mszcool.crt
+./scripts/manage-incus-client-certs.sh \
+  --repo-root "configs.private/<env>/incus" extract workstation-admin-mszcool
 
 # Add remote server
 ./scripts/manage-incus-client-certs.sh add-remote incus-aoostar 10.10.0.20 8443
@@ -532,7 +537,7 @@ Before deployment:
 
 3. **Re-deploy certificates:**
    ```bash
-   ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ \
+   ansible-playbook -i configs/envbase/ -i "configs.private/<env>/inventory/" \
      playbooks/ring0a/host-incus-update.yaml
    ```
 
@@ -642,16 +647,16 @@ trust token is required.
 
 **Solutions:**
 
-1. **Check file path** in inventory is relative to `configs.private/envprod/`
+1. **Check file path** in inventory is relative to `playbooks/ring0a/`.
 
 2. **Verify file exists:**
    ```bash
-   ls -la configs.private/envprod/incus/trusted-client-certs/
+   ls -la "configs.private/<env>/incus/trusted-client-certs/"
    ```
 
 3. **Check file permissions:**
    ```bash
-   ls -l configs.private/envprod/incus/trusted-client-certs/*.crt
+   ls -l "configs.private/<env>/incus/trusted-client-certs/"*.crt
    ```
 
 ### Problem: Multiple certificates, wrong one used
@@ -691,7 +696,7 @@ incus config trust list
 
 **Via Ansible:**
 ```bash
-ansible -i configs/envbase/ -i configs.private/envprod/inventory/ \
+ansible -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   incus -m shell -a "incus config trust list"
 ```
 
@@ -715,7 +720,7 @@ ansible -i configs/envbase/ -i configs.private/envprod/inventory/ \
 2. **Update certificate file** in `incus/trusted-client-certs/`
 3. **Deploy via Ansible:**
    ```bash
-   ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ \
+   ansible-playbook -i configs/envbase/ -i "configs.private/<env>/inventory/" \
      playbooks/ring0a/host-incus-update.yaml
    ```
 4. **Update password manager** with new private key
@@ -781,21 +786,16 @@ incus config set core.https_address <ip>:<port> # Set listen address
 
 ```bash
 # Deploy certificates (automatic with update)
-ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ \
+ansible-playbook -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   playbooks/ring0a/host-incus-update.yaml
 
 # Deploy to single server
-ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ \
+ansible-playbook -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   playbooks/ring0a/host-incus-update.yaml \
-  --limit incus.aoostar.yourlab.local
-
-# Dry run
-ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ \
-  playbooks/ring0a/host-incus-update.yaml \
-  --check
+  --limit "<incus-inventory-host>"
 
 # Test connectivity
-ansible -i configs/envbase/ -i configs.private/envprod/inventory/ \
+ansible -i configs/envbase/ -i "configs.private/<env>/inventory/" \
   incus -m ping
 ```
 
@@ -807,9 +807,9 @@ ansible -i configs/envbase/ -i configs.private/envprod/inventory/ \
 - Server certs: `~/.config/incus/servercerts/`
 
 **Repository:**
-- Inventory: `configs/envbase/group_vars/incus_scope/host-incus-cluster.yaml`
-- Certificates: `configs.private/envprod/incus/trusted-client-certs/*.crt`
-- Tasks: `playbooks/tasks/host-incus-manage-client-cert-tasks.yaml`
+- Inventory: shared `configs/envbase/group_vars/incus_scope/host-incus-cluster.yaml` plus the selected overlay
+- Public certificates: `configs.private/<env>/incus/trusted-client-certs/*.crt`
+- Tasks: `playbooks/ring0a/tasks/host-incus-manage-client-cert-tasks.yaml`
 - Script: `scripts/manage-incus-client-certs.sh`
 
 **Server:**
@@ -826,9 +826,9 @@ ansible -i configs/envbase/ -i configs.private/envprod/inventory/ \
 - [Incus Environment Variables](https://linuxcontainers.org/incus/docs/main/environment/)
 
 ### Related Files
-- Certificate Directory README: `configs.private/envprod/incus/trusted-client-certs/README.md`
+- Certificate directory (private environments): `configs.private/<env>/incus/trusted-client-certs/`
 - Main Playbook: `playbooks/ring0a/host-incus-update.yaml`
-- Certificate Tasks: `playbooks/tasks/host-incus-manage-client-cert-tasks.yaml`
+- Certificate Tasks: `playbooks/ring0a/tasks/host-incus-manage-client-cert-tasks.yaml`
 - Helper Script: `scripts/manage-incus-client-certs.sh`
 
 ---

@@ -1,343 +1,145 @@
-# Terraform — README
+# Terraform Reference
 
-> **Context**: For the master architecture overview, see [Architecture](../02-architecture.md). For the Terraform documentation index, see [INDEX.md](./INDEX.md). For Ring 0 setup including Terraform provisioning, see [Ring 0 Setup](../04-ring0-setup.md).
->
-> **Path conventions**: Tfvars at `configs/envtest/` (test) or `configs.private/envprod/` (production). Secrets via 1Password provider. See [Architecture](../02-architecture.md).
+The [Terraform root module](../../terraform/) manages Incus instances and their
+devices and workload volumes. Ansible and Incus host provisioning supply the
+networks, pools, projects, profiles, and imported ISO volumes that Terraform
+uses. Ansible can also configure selected instances after provisioning.
 
-This directory contains modular Terraform configurations for managing Incus VMs and containers on the homelab infrastructure.
+## Workspaces and variable files
 
-## Architecture Overview
+See [Environments](../02-architecture.md#environments) for the environment
+definitions and when to use each one. Live deployment tfvars follow
+`configs.private/<env>/ring<N>.tfvars`; the [public `envtest` tree](../../configs/envtest/)
+contains sample inventory, not tracked `ring*.tfvars`. Start from the example
+below if you need a Terraform configuration for your own test environment. If
+the private submodule is missing and you have access, see
+[Environment Setup](../03-environment-setup.md#step-2-clone-the-repository).
 
-The Terraform configuration is organized into modular components:
+- **Workspace:** selects Terraform state. For `envlocaldev`, the
+  `<env-prefix>-ring<N>` convention uses the `dev` prefix (e.g., `dev-ring0`
+  and `dev-ring1`, the only local development workspaces used so far).
+  The unprefixed `ring<N>` names are the existing production naming convention.
+- **`var.ring`:** a required tfvars value, exactly `ring0`, `ring1`, or `ring2`.
+  Put `ring = "ring0"` in tfvars for `dev-ring0`, **not** `ring = "dev-ring0"`.
+- **Incus project:** one per state, for all its VMs and OCI containers. A
+  non-empty top-level `incus_project` overrides
+  `ring_standard_incus_projects[ring]`. The code defaults map `ring0`,
+  `ring1`, and `ring2` to `prodlayer0`, `prodlayer1`, and `prodlayer2`,
+  respectively; `envlocaldev` overrides the map to `default` for every ring.
+  There is no per-instance project override in the root inputs.
 
-```
-terraform/
-├── versions.tf          # Terraform and provider version constraints
-├── providers.tf         # Incus provider configuration
-├── variables.tf         # Global variables
-├── locals.tf            # Local computed values
-├── main.tf              # Root module (VM + docker_container loops, workspace check)
-├── outputs.tf           # Output definitions
-├── modules/
-│   ├── vm/              # Virtual machine module
-│   └── docker_container/ # Docker/OCI container module
-configs/envtest/
-├── ring0.tfvars         # Ring0 test environment variables
-├── ring1.tfvars         # Ring1 test environment variables
-└── ring2.tfvars         # Ring2 test environment variables
-configs.private/envprod/
-├── ring0.tfvars         # Ring0 production variables (private)
-├── ring1.tfvars         # Ring1 production variables (private)
-└── ring2.tfvars         # Ring2 production variables (private)
-docs/terraform/
-└── TERRAFORM-README.md  # This file
-```
+Named workspaces share the local state directory
+`terraform/terraform.tfstate.d/`, with separate
+`<workspace>/terraform.tfstate` files for development and production. Workspace
+names do not choose tfvars, switch Incus credentials, or restrict which projects
+the provider can reach. The `workspace_not_default` check **warns**, rather than
+blocking execution, in Terraform's `default` workspace. It does not check any
+workspace-to-ring or environment match. Confirm the workspace, tfvars, and
+Incus client configuration together before planning or applying. The Terraform
+workspace `default` and the Incus project `default` are unrelated.
 
-## Important Design Constraints
+## VM example
 
-### Resources NOT Managed by Terraform
-
-The following resources are pre-provisioned via the Incus preseed configuration and should **NOT** be managed by Terraform:
-
-- **Networks** (e.g., `phys-br`, `iso-nat`)
-- **Storage Pools** (e.g., `incus-images`, `incus-instances`)
-- **Projects** (e.g., `default`, `prodlayer0`, `prodlayer1`)
-- **Profiles** (e.g., `default`, `defaultlan`, `production`)
-
-These are defined in the preseed files (e.g., `incus.preseed.*.yaml`) and are managed as part of the initial host provisioning.
-
-### Resources Managed by Terraform
-
-- **Storage Volumes**: Custom volumes for ISOs, data disks, and other storage needs
-- **Instances**: VMs and containers
-- **Instance Devices**: Disk attachments, NIC configurations, PCI devices
-- **Advanced Features**: ISO volumes, data disk management, PCIe passthrough
-
-## Module Structure
-
-### VM Module (`modules/vm/`)
-
-The VM module encapsulates all logic for creating and managing virtual machines.
-
-**Key Features:**
-- Support for custom ISO handling
-- Data disk creation and attachment
-- Network device configuration
-- PCIe controller passthrough
-- Multiple host target support
-
-**Variables:**
-- `instance_name`: Name of the VM
-- `incus_project`: Target Incus project
-- `incus_profile`: Profile to apply
-- `storage_pool`: Storage pool for root disk
-- `cpu_cores`: Number of CPU cores
-- `memory_gb`: Memory allocation in GB
-- `system_disk_gb`: Root disk size in GB
-- `network_bridge`: Network bridge to connect to
-- `mac_address`: MAC address (optional)
-- `iso_path`: Path to ISO file on target host
-- `iso_source_local`: Local path to ISO file
-- `enable_pcie_passthrough`: Enable PCIe passthrough
-- `pcie_controller`: PCIe controller PCI address
-- `data_disks`: List of data disk configurations
-
-**Example Usage:**
+This is an illustrative `ring0.tfvars` for a new development configuration.
+Replace `dev-incus` with a configured Incus remote, verify the project, profile,
+pool and bridge exist there, and configure guest access before deploying. Do
+not replace the tfvars of a workspace already managing other resources with
+this standalone example.
 
 ```hcl
-module "ubuntu_test" {
-  source = "./modules/vm"
-  
-  instance_name      = "test-ubuntu-single"
-  incus_project      = "default"
-  incus_profile      = "default"
-  storage_pool       = "incus-instances"
-  cpu_cores          = 2
-  memory_gb          = 4
-  system_disk_gb     = 30
-  network_bridge     = "br0"
-  image              = "images:ubuntu/24.04"
-  enable_pcie_passthrough = false
-}
-```
-
-## Provider Configuration
-
-The Incus provider can be configured in multiple ways:
-
-### Option 1: Using Incus Client Configuration (Recommended)
-
-If Incus is installed locally and remotes are pre-configured:
-
-```hcl
-terraform {
-  required_providers {
-    incus = {
-      source  = "lxc/incus"
-      version = "~> 1.0"
-    }
-  }
+ring = "ring0"
+ring_standard_incus_projects = {
+  ring0 = "default"
+  ring1 = "default"
+  ring2 = "default"
 }
 
-provider "incus" {
-  # Uses pre-configured remotes from ~/.config/incus
-}
-```
-
-### Option 2: Using Environment Variables
-
-```bash
-export INCUS_REMOTE=production
-export INCUS_ADDR=https://incus.example.com:8443
-export INCUS_PROTOCOL=incus
-export INCUS_TOKEN=<trust-token>
-```
-
-### Option 3: Defining Remotes in Terraform
-
-```hcl
-provider "incus" {
-  generate_client_certificates = true
-  accept_remote_certificate    = true
-  default_remote               = "primary"
-
-  remote {
-    name    = "primary"
-    address = "https://incus.incussingledisk.yourlab.localtest:8443"
-    token   = var.incus_token
+vms = {
+  demo_vm = {
+    target_remote  = "dev-incus"
+    incus_profile  = "default"
+    storage_pool   = "incus-instances"
+    image          = "images:ubuntu/24.04"
+    network_bridge = "iso-nat"
   }
 }
 ```
 
-## Usage
+[`variables.tf`](../../terraform/variables.tf) defines the root input schema.
+Each `vms` entry requires `target_remote`; the VM module also requires exactly
+one of `image` or `iso_volume_name`. For an ISO install, use a pre-imported
+`iso_volume_name` and set `iso_mounted = true` to attach it. Cloud-init SSH key
+and password inputs are supported only with an image. Set
+`wait_for_network = false` for an appliance VM that cannot report readiness
+through the Incus agent. For hardware discovery and PCIe passthrough on Ring 0,
+see [Ring 0 setup](../04-ring0-setup.md#3-truenas-scale-setup).
 
-### Initialize Terraform
+## Modules and addresses
 
-```bash
-cd terraform
-terraform init
-```
+| Root input | Implementation | Example instance address |
+| --- | --- | --- |
+| `vms` | [`modules/vm`](../../terraform/modules/vm/) provisions instances, disks, optional ISO and PCIe devices, and optional Ansible post-provisioning. | `module.vm["demo_vm"].incus_instance.vm` |
+| `docker_containers` (without `container_ip_env_refs`) | [`modules/docker_container`](../../terraform/modules/docker_container/) stages OCI images and manages instances, volumes, and optional file seeding and Ansible configuration. | `module.docker_container["broker"].incus_instance.container` |
+| `docker_containers` (with `container_ip_env_refs`) | The same module, in a second group that can consume IPs from the first group. | `module.docker_container_with_deps["subscriber"].incus_instance.container` |
 
-### Create and Select a Workspace
+OCI entries require `target_remote` and `image`. An OCI application configured
+before first start can set `running = false` and supply `ansible_playbook`. The
+separate `containers` input has no active provisioning module.
 
-Each ring requires its own workspace for state isolation:
-
-```bash
-# One-time workspace creation
-terraform workspace new ring0
-terraform workspace new ring1
-terraform workspace new ring2
-
-# Select the ring you want to manage
-terraform workspace select ring0
-```
-
-A built-in `check` block will warn if you try to plan/apply in the "default" workspace.
-
-### Plan Ring0 Deployment
+The map keys are part of each `for_each` address. When inspecting state or
+preparing an import, use the matching keyed address and single-quote it in
+the shell, for example:
 
 ```bash
-terraform workspace select ring0
-terraform plan -var-file="../configs.private/envprod/ring0.tfvars"
+terraform -chdir=terraform state show 'module.vm["demo_vm"].incus_instance.vm'
 ```
 
-### Apply Ring0 Deployment
+Before importing, verify the intended workspace and tfvars, match the configuration
+to the existing instance, and check the provider's import ID syntax for that
+resource. Changing a map key or moving a container between the two groups changes
+its Terraform address; review the resulting plan rather than assuming an in-place
+rename.
 
-```bash
-terraform workspace select ring0
-terraform apply -var-file="../configs.private/envprod/ring0.tfvars"
-```
+## Provider configuration
 
-### Destroy Resources
+[`providers.tf`](../../terraform/providers.tf) uses the remotes and client
+certificates in your Incus client configuration. Use `INCUS_CONF` if an
+environment needs a separate client configuration directory. Confirm the
+remotes with `incus remote list` and check that `target_remote` names match.
+The root `incus_remotes` input does not configure the current provider.
+See [`versions.tf`](../../terraform/versions.tf) for provider constraints.
 
-```bash
-terraform workspace select ring0
-terraform destroy -var-file="../configs.private/envprod/ring0.tfvars"
-```
+If Terraform cannot open a `-var-file`, check the path relative to the Terraform
+working directory (`terraform/` for the Quick Start commands). If Incus
+reports a missing project, check the resolved project and target remote before
+changing the configuration: a mismatched project can indicate the wrong target.
 
-## Variable Files and Organization
+## Secrets and state
 
-Terraform variable files are organized for security and version control:
+- Use the appropriate 1Password service account scope; see the [Quick Start](QUICKSTART.md)
+  for a test read-only session. The provider reads `OP_SERVICE_ACCOUNT_TOKEN`.
+  When an Ansible post-provisioning playbook needs the same token, pass it via
+  `TF_VAR_op_service_account_token` from `OP_SERVICE_ACCOUNT_TOKEN`, not in tfvars.
+- For VM passwords, `root_pwd_vault_item` refers to the item holding the
+  yescrypt hash. `root_pwd_vault` overrides the root `op_vault_name` default;
+  `root_pwd_vault_field` defaults to `password`. A direct `root_password` takes
+  precedence, with `root_passwords` as a legacy fallback when no item is set.
+  For OCI environment variables, `op_env_secrets` maps variable names to
+  `vault`, `item`, and optional `field` references.
+- Prefer an explicit `-var-file` for environment-specific inputs. Terraform
+  auto-loads `*.auto.tfvars` from its root configuration directory across
+  workspaces; a file in that directory called `secrets.auto.tfvars` would not
+  be scoped to a single environment.
+- Keep actual tfvars with private values in the private configuration
+  repository. Keep credentials, state, state backups, and saved plans out of
+  version control and restrict access: resolving values from 1Password does
+  not keep them out of state or plans.
 
-### Sample Configurations (Public Repository)
-Located in `configs/envtest/` (public repo):
-```
-configs/envtest/
-├── ring0.tfvars              # Sample/example values
-├── ring1.tfvars              # Sample/example values
-└── ring2.tfvars              # Sample/example values
-```
+See the [MAC address convention](MAC_ADDRESS_CONVENTION.md) for what the MAC
+checks report and what still needs manual review.
 
-**Purpose:** Reference examples showing structure and commented values. Use as templates.
+## Upstream references
 
-### Actual Configurations (Private Repository)
-Located in `configs.private/envprod/` (private repo):
-```
-configs.private/envprod/
-├── ring0.tfvars              # YOUR actual configuration
-├── ring1.tfvars              # YOUR actual configuration
-└── ring2.tfvars              # YOUR actual configuration
-```
-
-**Purpose:** Your actual infrastructure definitions. Contains sensitive data (IPs, MAC addresses, paths). Never commit to public repos.
-
-### Usage
-
-When running Terraform, always reference the private configuration:
-
-```bash
-# From terraform/ directory, referencing configs.private/envprod/
-terraform plan -var-file="../configs.private/envprod/ring0.tfvars"
-terraform apply -var-file="../configs.private/envprod/ring0.tfvars"
-
-# Or for other environments
-terraform apply -var-file="../configs.private/envprod/ring1.tfvars"
-terraform apply -var-file="../configs.private/envprod/ring2.tfvars"
-```
-
-## Migration from Ansible
-
-### Key Differences
-
-| Aspect | Ansible | Terraform |
-|--------|---------|-----------|
-| **Scope** | Playbooks executed on hosts | Infrastructure state declared |
-| **State** | Not tracked | Tracked in terraform.tfstate |
-| **Idempotency** | Task-based | Resource-based |
-| **Drift Detection** | Manual playbook re-run | `terraform plan` |
-| **Reusability** | Roles and plays | Modules and variables |
-
-### Migration Path
-
-1. Keep Ansible playbooks for host provisioning (OS, LVM, network setup)
-2. Use Terraform for VM/container management (post-provisioning)
-3. Use Ansible for VM configuration (inside running VMs)
-
-## State Management
-
-### Workspace-Based State Isolation (Default)
-
-Each ring uses a separate Terraform workspace, which stores state in an isolated directory:
-
-```bash
-# Create workspaces (one-time)
-terraform workspace new ring0
-terraform workspace new ring1
-terraform workspace new ring2
-
-# Select workspace before any plan/apply
-terraform workspace select ring0
-terraform plan -var-file="../configs.private/envprod/ring0.tfvars"
-terraform apply -var-file="../configs.private/envprod/ring0.tfvars"
-
-# Switch to ring1
-terraform workspace select ring1
-terraform plan -var-file="../configs.private/envprod/ring1.tfvars"
-terraform apply -var-file="../configs.private/envprod/ring1.tfvars"
-```
-
-State files are stored under:
-```
-terraform/
-├── terraform.tfstate.d/
-│   ├── ring0/terraform.tfstate    # Ring 0 state (prodlayer0)
-│   ├── ring1/terraform.tfstate    # Ring 1 state (prodlayer1)
-│   └── ring2/terraform.tfstate    # Ring 2 state (default)
-```
-
-**Why workspaces?** Each ring maps to a different Incus project with different identity and access permissions. Workspace isolation ensures that the ring1 identity (which can manage `prodlayer1`) cannot accidentally modify resources in `prodlayer0` (ring0). A built-in `check` block warns if you run plan/apply in the "default" workspace.
-
-### Remote State (S3/HTTP Backend)
-
-For production with a remote backend:
-
-```hcl
-terraform {
-  backend "s3" {
-    bucket         = "homelab-terraform"
-    key            = "ring0/terraform.tfstate"
-    region         = "us-east-1"
-    encrypt        = true
-    dynamodb_table = "terraform-locks"
-  }
-}
-```
-
-## Troubleshooting
-
-### Provider Connection Issues
-
-If Terraform cannot connect to Incus:
-
-1. Verify `incus remote list` shows your servers
-2. Test connection: `incus list -r <remote>`
-3. Check client certificates: `ls ~/.config/incus/certs/`
-
-### State Conflicts
-
-If state gets out of sync:
-
-```bash
-# Refresh state
-terraform refresh
-
-# Plan to see differences
-terraform plan
-
-# Manually sync if needed
-terraform apply -refresh-only
-```
-
-## Future Enhancements
-
-- [ ] Container module for LXC container management
-- [ ] Data sources for existing networks, profiles
-- [ ] Backup and snapshot automation
-- [ ] Integration with CI/CD pipeline
-- [ ] Multi-region support
-
-## References
-
-- [Incus Terraform Provider](https://registry.terraform.io/providers/lxc/incus/latest/docs)
-- [Incus Documentation](https://linuxcontainers.org/incus/docs/main/)
-- [Terraform Documentation](https://www.terraform.io/docs)
+- [Incus Terraform provider](https://registry.terraform.io/providers/lxc/incus/latest/docs)
+- [Incus documentation](https://linuxcontainers.org/incus/docs/)
+- [Terraform language documentation](https://developer.hashicorp.com/terraform/language)
