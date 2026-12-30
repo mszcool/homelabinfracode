@@ -1,5 +1,7 @@
 # Ring 0 — Initial Infrastructure Setup
 
+> Operator runbook. Select `ENV_DIR`, the matching Ring 0 `RING_WORKSPACE`, and vault session using [Environment Setup](03-environment-setup.md#step-7-configure-1password-cli). Do not use local dev for shared physical foundations.
+
 Ring 0 contains the foundational infrastructure that must be in place before any higher-ring services can operate. The setup is **semi-automated**: playbooks generate configuration artifacts that are then applied manually to the target hardware. This manual step is necessary because the hardware is not yet provisioned with any management agent or OS at this stage.
 
 > **Prerequisites**: Complete the [Environment Setup](03-environment-setup.md) before proceeding.
@@ -41,12 +43,12 @@ Do these in the UniFi app/console **before** running any playbook:
 
 ```bash
 # Start a 1Password session
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 # Pre-flight checks + baseline fabric configuration
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/networking-unifi.yaml
 ```
 
@@ -90,12 +92,12 @@ The router is the first component because all other devices depend on network co
 
 ```bash
 # Start a 1Password session
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 # Generate the router bootstrap scripts
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/networking-mikrotik.yaml
 ```
 
@@ -159,7 +161,7 @@ Incus nodes are bare-metal Ubuntu servers that host all VMs and containers. The 
 # Generate the unified autoinstall ISO
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/host-incus-image-unified.yaml
 ```
 
@@ -194,7 +196,7 @@ For environments where a single ISO is not practical, there is also:
 # Generate separate ISOs per server type
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/host-incus-image-multiiso.yaml
 ```
 
@@ -222,7 +224,7 @@ Before creating the TrueNAS VM, identify which PCI controllers are connected to 
 # Run the disk-to-PCI mapping utility on the target Incus host
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/storage-vm-incus-truenas-find-disk-pci.yaml
 ```
 
@@ -231,20 +233,11 @@ This outputs a table of device names, PCI addresses, and ATA ports. Use the PCI 
 ### Step 3b: Provision the TrueNAS VM with Terraform
 
 ```bash
-cd terraform
-
-# Start 1Password session
-eval $(./scripts/op-session.sh 2h prod)
-
-# Select the ring0 workspace
-terraform workspace select ring0
-
-# Review the plan
-terraform plan -var-file="../configs.private/envprod/ring0.tfvars"
-
-# Create the VM
-terraform apply -var-file="../configs.private/envprod/ring0.tfvars"
+terraform -chdir=terraform workspace select "${RING_WORKSPACE:?select the matching workspace}" &&
+    terraform -chdir=terraform plan -var-file="../${ENV_DIR:?select an environment overlay}/ring0.tfvars"
 ```
+
+Review the plan and confirm the resolved project and target hosts before performing a separate, interactive apply with the same workspace and var-file.
 
 The Terraform `ring0.tfvars` defines the TrueNAS VM with:
 - CPU cores, memory, system disk size
@@ -258,7 +251,7 @@ The Terraform `ring0.tfvars` defines the TrueNAS VM with:
 
 After Terraform creates the VM:
 
-1. Access the VM console via Incus (`incus console <vm-name> --project=prodlayer0`)
+1. Access the VM console via Incus, explicitly specifying the VM's resolved remote and project.
 2. Complete the TrueNAS Scale installation from the mounted ISO
 3. Set the initial admin password
 4. Reboot into the installed system
@@ -270,7 +263,7 @@ After TrueNAS is running, apply the foundational configuration:
 ```bash
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/storage-truenas-scale-fundamental-config.yaml
 ```
 
@@ -302,21 +295,7 @@ The Samba4 AD DC provides centralized identity (users, groups), DNS, and Kerbero
 
 ### Step 4a: Provision the AD DC VM with Terraform
 
-The AD DC VM is defined in the same `ring0.tfvars` as TrueNAS:
-
-```bash
-cd terraform
-
-# Start 1Password session (if not already active)
-eval $(./scripts/op-session.sh 2h prod)
-
-# Select the ring0 workspace
-terraform workspace select ring0
-
-# Plan and apply (this creates all Ring 0 VMs including the AD DC)
-terraform plan -var-file="../configs.private/envprod/ring0.tfvars"
-terraform apply -var-file="../configs.private/envprod/ring0.tfvars"
-```
+The AD DC VM is defined in the same `ring0.tfvars` as TrueNAS. Use the [Ring 0 plan and apply procedure](#step-3b-provision-the-truenas-vm-with-terraform), which plans all workloads in that ring.
 
 The VM is created with cloud-init that configures the initial user account and SSH key.
 
@@ -326,12 +305,12 @@ After the VM is running with a base Ubuntu installation:
 
 ```bash
 # Start 1Password session
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 # Run the Samba4 AD DC setup playbook
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/identity-samba4-addc-setup.yaml
 ```
 
@@ -406,7 +385,7 @@ docker_containers = {
 }
 ```
 
-Apply with the `ring0` workspace selected. The container starts but the `$STEPPATH` volume is empty until Ansible bootstraps it.
+Use the Ring 0 workspace for the selected environment. The container starts but the `$STEPPATH` volume is empty until Ansible bootstraps it.
 
 ### Step 5b: Required inventory variables
 
@@ -431,11 +410,11 @@ step_ca_san_policy_service_subdomains:
 ### Step 5c: Bootstrap the Root CA (controller-side, one-time per env)
 
 ```bash
-eval $(./scripts/op-session.sh 1h test)
+# Operator: initialize the matching write session in Environment Setup.
 
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs/envtest/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/pki-stepca-bootstrap-root.yaml
 ```
 
@@ -452,7 +431,7 @@ The Root CA private key never lands on disk outside the encrypted 1Password atta
 ```bash
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs/envtest/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/pki-stepca-bootstrap.yaml
 ```
 
@@ -481,13 +460,13 @@ Once all four Ring 0 components are operational:
 # Bootstrap standard packages on all hosts
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/all-base/bootstrap-machines.yaml
 
 # Safe upgrade of all hosts (one at a time)
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/all-base/upgrade-machines.yaml
 ```
 

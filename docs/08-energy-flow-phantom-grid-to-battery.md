@@ -1,23 +1,41 @@
 # Phantom `grid → battery` readings in the Home Assistant energy flow
 
-> Status: documented limitation, no full software fix possible without
-> per-phase power data or hardware reconfiguration.
-> Date investigated: 2026-04-27.
->
-> **Update 2026-04-27:** A per-phase software correction has been
-> implemented using the `evcc/site/grid/currents/{1,2,3}` MQTT topics.
-> Two new HA sensors `sensor.evcc_grid_to_battery_corrected` and
-> `sensor.evcc_battery_to_grid_corrected` are available alongside the
-> originals for A/B comparison. See the "Per-phase software correction"
-> section below for details. The original sensors are unchanged so the
-> Energy Dashboard / Riemann history is preserved during the comparison
-> period.
+> **Status (checked against repository configuration, not a live HA instance):**
+> The scalar and per-phase estimates are both implemented. The per-phase
+> correction is an approximation, not a measurement of battery energy source.
+> The original investigation is dated 2026-04-27.
+
+## Current behavior
+
+- The scalar `sensor.evcc_grid_to_battery` and `sensor.evcc_battery_to_grid`
+  retain the 100 W dead-band. Their original 90 s freshness check was removed:
+  PV updates stop after sundown, making the flow sensors unavailable even when
+  the other meters are healthy.
+- `sensor.evcc_grid_to_battery_corrected` and
+  `sensor.evcc_battery_to_grid_corrected` use the balanced component of the
+  signed currents on `evcc/site/grid/currents/{1,2,3}`. They assume 230 V per
+  phase, reject stale phase-current inputs (90 s), and retain the 100 W dead-band.
+  If the phases disagree in sign, the balanced estimate is zero. This removes
+  a common phantom reading but can also hide real balanced charging or
+  discharging when a single-phase load dominates one phase.
+- The checked-in [Lovelace energy view](../configs/envbase/home_assistant_files/ha_dashboards/lovelace.energy_custom.json)
+  uses aggregate grid, PV, battery and home power, not either pair of directional
+  templates. The checked-in [EVCC Riemann definitions](../configs/envbase/home_assistant_files/ha_configs/msz_sensors/sensors_evcc_riemann.yaml)
+  integrate grid export and battery discharge totals, not directional
+  grid-to-battery or battery-to-grid energy. A local dashboard may differ.
+- Use FusionSolar for battery-source accounting. Treat HA's estimates as
+  diagnostic rather than authoritative.
 
 ---
 
-## English
+## Appendix: investigation and implementation history (2026-04-27)
 
-### TL;DR
+The observations and mitigation proposals below describe the investigation at
+the time, not the current dashboard or sensor configuration.
+
+### English
+
+#### TL;DR
 
 The Home Assistant template sensor `sensor.evcc_grid_to_battery` (and its
 mirror `sensor.evcc_battery_to_grid`) occasionally shows non-zero values
@@ -28,7 +46,7 @@ the HA template — it is a fundamental limitation of computing energy
 flows from **scalar (sum-of-phases) power values** in a setup with
 **two independent inverters** and **unbalanced single-phase loads**.
 
-### Setup recap
+#### Setup recap
 
 - **Inverter 1 ("house inverter"):** Huawei SUN2000 hybrid in the house,
   with the LUNA2000 battery and the **Huawei Smart Power Sensor (DTSU666-H)**
@@ -47,7 +65,7 @@ flows from **scalar (sum-of-phases) power values** in a setup with
   derived flow sensors (PV→house, PV→battery, PV→grid, battery→house,
   grid→house, **grid→battery**, **battery→grid**).
 
-### Symptom
+#### Symptom
 
 During the afternoon of 2026-04-27, between 15:40 and 16:45, the
 dashboard repeatedly showed `evcc_grid_to_battery` values between
@@ -58,11 +76,11 @@ dashboard repeatedly showed `evcc_grid_to_battery` values between
 - PV was producing 2.6 – 3.9 kW,
 - FusionSolar's daily summary showed `0 kWh` charged from grid.
 
-### Root cause
+#### Root cause
 
 Two contributing factors, both rooted in **per-phase imbalance**:
 
-#### 1. Two independent inverters → no shared regulation
+##### 1. Two independent inverters → no shared regulation
 
 The garage inverter has no idea what the house inverter, the battery, or
 the smart meter are doing. It pushes its PV output into the grid
@@ -74,7 +92,7 @@ inverter's output. The result: the two inverters' outputs interact
 constructively or destructively depending on phase placement, and the
 house inverter cannot perfectly null out the smart meter.
 
-#### 2. Single-phase loads + 3-phase inverter
+##### 2. Single-phase loads + 3-phase inverter
 
 Even with a single inverter, the SUN2000 hybrid balances on the **sum**
 of grid power across the three phases — not on each phase
@@ -85,7 +103,7 @@ exporting PV. The scalar sum can show small or zero net grid power, but
 when the imbalance is large enough, the sum goes positive (net import)
 **at the same time** as the battery is charging from PV on the DC side.
 
-### Why the HA template "blames" the battery
+#### Why the HA template "blames" the battery
 
 The seven decomposed flow sensors only have access to **scalar** values:
 
@@ -114,7 +132,7 @@ to "grid charges battery". FusionSolar reports `0 W` because it computes
 battery-from-grid from the inverter's **internal DC accounting**, not
 from a scalar power balance.
 
-### Concrete evidence — the 16:36:25 spike
+#### Concrete evidence — the 16:36:25 spike
 
 ```
 pv 2 power:      968 W      (garage)
@@ -142,7 +160,7 @@ across the meter was +1747 W of grid import. The HA template sees only
 the scalar +1747 W with the battery charging at the same time and
 attributes it to grid → battery.
 
-### Mitigations already deployed
+#### Initial scalar mitigations (historical)
 
 Implemented in
 [`templates_evcc_energyflow.yaml`](../configs/envbase/home_assistant_files/ha_configs/msz_templates/templates_evcc_energyflow.yaml):
@@ -159,7 +177,7 @@ phantoms documented here, because the underlying scalar values are
 internally consistent — they are not noise, they are an information
 loss artifact.
 
-### Possible deeper fixes (not implemented)
+#### Options considered during the investigation
 
 | Option | Effort | Eliminates phantoms? |
 |---|---|---|
@@ -168,17 +186,17 @@ loss artifact.
 | Subtract a configurable "always-on baseline" (e.g. 700 W on L1) before computing grid → battery | Low | Reduces only the steady-state baseline phantom, not transient spikes |
 | Trust FusionSolar for daily/monthly battery-from-grid totals; treat HA dashboard as an approximation for realtime visualisation | Zero | N/A — accept the limitation |
 
-The **status quo decision** is the last one: keep the dead-band and
-staleness guard, document the limitation, and rely on FusionSolar for
-authoritative battery-source accounting.
+The initial decision was to keep the scalar mitigations and use FusionSolar
+for battery-source accounting. The per-phase estimate was added later that
+day.
 
-### Reproduction artefacts
+#### Reproduction artefacts
 
-Both files are kept for future debugging in `/tmp/evcc_phantom/`
-(temporary; reproduce by re-running the script against any captured
-EVCC site debug log).
+The analyzer and sample log excerpt are included below. To investigate
+another occurrence, use a captured EVCC site debug log as input; no
+machine-local investigation files are required.
 
-#### `analyze.py`
+##### `analyze.py`
 
 ```python
 #!/usr/bin/env python3
@@ -271,7 +289,7 @@ for t in ticks:
         print(f"{t['start']:>10} {pv:>6} {grid:>6} {bat:>6} {house:>6} {g2b:>6} {b2g:>6}  {notes}")
 ```
 
-#### Sample EVCC log used (`log.txt`, excerpt)
+##### Sample EVCC log used (`log.txt`, excerpt)
 
 Full file is 275 lines covering 15:20 – 16:45 on 2026-04-27. A few
 representative ticks (one normal, one steady-state phantom, the big
@@ -313,7 +331,7 @@ spike, one post-spike):
 [site ] DEBUG 2026/04/27 16:44:33 site power: 859W
 ```
 
-#### Analyzer output for that log
+##### Analyzer output for that log
 
 ```
       tick     pv   grid    bat  house    g2b    b2g  notes
@@ -339,9 +357,9 @@ phantoms are real scalar imbalances, not artefacts of meter timing.
 
 ---
 
-## Deutsch
+### Deutsch
 
-### Zusammenfassung
+#### Zusammenfassung
 
 Der Home-Assistant-Template-Sensor `sensor.evcc_grid_to_battery` (und
 sein Gegenstück `sensor.evcc_battery_to_grid`) zeigt gelegentlich Werte
@@ -354,7 +372,7 @@ grundsätzliche Limitierung der Energieflussberechnung aus
 Anlage mit **zwei unabhängigen Wechselrichtern** und **unsymmetrischen
 einphasigen Lasten**.
 
-### Aufbau
+#### Aufbau
 
 - **Wechselrichter 1 ("Hauswechselrichter"):** Huawei SUN2000 Hybrid im
   Haus, mit LUNA2000-Batterie und dem **Huawei Smart Power Sensor
@@ -375,7 +393,7 @@ einphasigen Lasten**.
   abgeleitete Flusssensoren (PV→Haus, PV→Batterie, PV→Netz,
   Batterie→Haus, Netz→Haus, **Netz→Batterie**, **Batterie→Netz**).
 
-### Symptom
+#### Symptom
 
 Am Nachmittag des 27.04.2026 zeigte das Dashboard zwischen 15:40 und
 16:45 wiederholt Werte zwischen ~250 W und **1747 W** für
@@ -386,12 +404,12 @@ Am Nachmittag des 27.04.2026 zeigte das Dashboard zwischen 15:40 und
 - die PV 2,6 – 3,9 kW lieferte,
 - FusionSolar in der Tagesübersicht `0 kWh` aus dem Netz geladen meldete.
 
-### Ursachen
+#### Ursachen
 
 Zwei sich ergänzende Faktoren, beide bedingt durch
 **Phasenunsymmetrie**:
 
-#### 1. Zwei unabhängige Wechselrichter → keine gemeinsame Regelung
+##### 1. Zwei unabhängige Wechselrichter → keine gemeinsame Regelung
 
 Der Garagenwechselrichter weiß nichts vom Hauswechselrichter, von der
 Batterie oder vom Smart Meter. Er speist seine PV-Leistung gemäß
@@ -405,7 +423,7 @@ destruktiv abhängig von Phasenlage und Zeitpunkt, und der
 Hauswechselrichter kann den Smart-Meter-Wert nicht perfekt auf Null
 regeln.
 
-#### 2. Einphasige Lasten + dreiphasiger Wechselrichter
+##### 2. Einphasige Lasten + dreiphasiger Wechselrichter
 
 Selbst mit nur einem Wechselrichter regelt der SUN2000 Hybrid auf die
 **Summe** der Netzleistung über alle drei Phasen — nicht auf jede
@@ -417,7 +435,7 @@ kann klein oder null sein, aber bei großer Schieflage wird die Summe
 positiv (Netzbezug) — **gleichzeitig** lädt die Batterie auf der
 DC-Seite aus PV.
 
-### Warum das HA-Template die Batterie „beschuldigt"
+#### Warum das HA-Template die Batterie „beschuldigt"
 
 Die sieben abgeleiteten Flusssensoren haben nur Zugriff auf
 **skalare** Werte:
@@ -448,7 +466,7 @@ meldet `0 W`, weil es den Netz-zur-Batterie-Wert aus der **internen
 DC-Buchführung** des Wechselrichters berechnet, nicht aus einer
 skalaren Leistungsbilanz.
 
-### Konkreter Beleg — der 16:36:25-Peak
+#### Konkreter Beleg — der 16:36:25-Peak
 
 ```
 pv 2 power:      968 W      (Garage)
@@ -477,7 +495,7 @@ sich netto +1747 W Netzbezug. Das HA-Template sieht nur die skalaren
 +1747 W bei gleichzeitig ladender Batterie und ordnet das als
 Netz → Batterie zu.
 
-### Bereits umgesetzte Mitigationen
+#### Erste skalare Mitigationen (historisch)
 
 In
 [`templates_evcc_energyflow.yaml`](../configs/envbase/home_assistant_files/ha_configs/msz_templates/templates_evcc_energyflow.yaml)
@@ -494,7 +512,7 @@ dokumentierten Phantome aber **nicht eliminieren**, weil die
 zugrundeliegenden skalaren Werte in sich konsistent sind — sie sind
 kein Rauschen, sondern ein Informationsverlust-Artefakt.
 
-### Mögliche tiefergehende Lösungen (nicht umgesetzt)
+#### In der Untersuchung erwogene Optionen
 
 | Option | Aufwand | Eliminiert Phantome? |
 |---|---|---|
@@ -503,16 +521,14 @@ kein Rauschen, sondern ein Informationsverlust-Artefakt.
 | Eine konfigurierbare „Grundlast" (z. B. 700 W auf L1) vom Netzbezug abziehen, bevor `grid → battery` berechnet wird | Niedrig | Reduziert nur das stationäre Grundphantom, nicht transiente Peaks |
 | FusionSolar als verbindliche Quelle für tägliche/monatliche Netz-zur-Batterie-Summen nutzen; HA-Dashboard als Annäherung für Echtzeit-Visualisierung | Null | Limitierung akzeptieren |
 
-Die **aktuelle Entscheidung** ist die letzte: Totband und Frische-Check
-beibehalten, Limitierung dokumentieren, FusionSolar als Referenz für
-die Batterie-Quellen-Buchführung verwenden.
+Die erste Entscheidung war, die skalaren Mitigationen beizubehalten und
+FusionSolar als Referenz für die Batterie-Quellen-Buchführung zu verwenden.
+Die phasenweise Schätzung kam später am selben Tag hinzu.
 
-### Reproduktions-Artefakte
+#### Reproduktions-Artefakte
 
-Skript und Beispiel-Log oben im englischen Teil; sie liegen während
-der Untersuchung temporär unter `/tmp/evcc_phantom/`. Zur Reproduktion
-das Skript einfach gegen ein beliebiges aufgezeichnetes EVCC
-`[site] DEBUG`-Log laufen lassen.
+Skript und Beispiel-Log stehen oben im englischen Teil. Zur Reproduktion
+kann ein aufgezeichnetes EVCC `[site] DEBUG`-Log als Eingabe dienen.
 
 Hinweis zu den Eingangs-Zeitstempeln (`grid_ts`, `bat_ts`, `pv_ts`)
 in der Analyzer-Ausgabe: Sie liegen pro Tick innerhalb von ~7 s
@@ -522,13 +538,13 @@ sind reale skalare Imbalances, keine Artefakte des Zählertimings.
 
 ---
 
-## Per-phase software correction (implemented 2026-04-27)
+### Per-phase software correction (implementation notes, 2026-04-27)
 
 EVCC publishes per-phase grid currents on `evcc/site/grid/currents/{1,2,3}`
 (signed: `+` import / `-` export). These are now also exposed as Home
 Assistant MQTT sensors and used to compute a corrected grid power signal.
 
-### Idea: balanced (symmetric) component of grid power
+#### Idea: balanced (symmetric) component of grid power
 
 The Huawei SUN2000 hybrid can only exchange energy with the DC battery
 through its 3-phase AC port. Any battery charge from grid (or discharge
@@ -556,7 +572,7 @@ grid power in the existing flow decomposition zeroes out the phantom
 preserving correct attribution if grid genuinely charges the battery
 (e.g. a forced TOU schedule pulling balanced power from the grid).
 
-### Empirical validation
+#### Empirical validation
 
 Re-running [`analyze.py`](#analyzepy) with a `grid currents` line added
 for the 16:36:25 spike and a synthetic "real grid charge" tick at 17:00:
@@ -570,7 +586,7 @@ The mixed-sign condition collapses `P_balanced` to 0 → the corrected
 flow sensor reports 0. The all-same-sign synthetic test passes
 through correctly.
 
-### New entities
+#### New entities
 
 In [`mqtt_evcc_sensors.yaml`](../configs/envbase/home_assistant_files/ha_configs/msz_mqtt_sensors/mqtt_evcc_sensors.yaml):
 
@@ -587,28 +603,12 @@ In [`templates_evcc_energyflow.yaml`](../configs/envbase/home_assistant_files/ha
   of the raw `evcc_evcc_grid_power`. Keeps the 100 W dead-band.
 - `sensor.evcc_battery_to_grid_corrected` — symmetric mirror.
 
-The originals are **untouched** — same `entity_id`, same `unique_id`,
-same history, same Riemann integrators in
-[`sensors_evcc_riemann.yaml`](../configs/envbase/home_assistant_files/ha_configs/msz_sensors/sensors_evcc_riemann.yaml).
-The dashboard ([`lovelace.energy_custom.json`](../configs/envbase/home_assistant_files/ha_dashboards/lovelace.energy_custom.json))
-also still references the originals.
+The original scalar entity IDs were retained for comparison in HA history.
+Comparing both estimates against FusionSolar was proposed before any
+dashboard change. The proposed directional dashboard and Riemann
+switchovers do not describe the checked-in configuration.
 
-### Next steps (suggested, not yet executed)
-
-1. Observe the corrected vs. raw sensors in HA history for ~3 days.
-   Verify the corrected sensor stays at 0 in all situations where
-   FusionSolar reports 0 grid → battery, and matches the raw sensor
-   when both are non-zero.
-2. If validation passes, switch the dashboard's
-   `grid_to_battery_entity` / `battery_to_grid_entity` to the
-   `_corrected` versions.
-3. Optionally also re-point the Riemann integrators to the corrected
-   sensors so the Energy Dashboard's "Energy from grid into battery"
-   stops accumulating phantom kWh going forward. Past kWh remains in
-   the original entity's statistics — acceptable since the Energy
-   Dashboard does not retroactively recompute totals.
-
-### Limitations of the correction
+#### Limitations of the correction
 
 - Voltage is hard-coded at 230 V (no per-phase voltage topic used).
   Mains drift of ±5 % maps to ≤ ±5 % magnitude error, well below the
@@ -619,11 +619,9 @@ also still references the originals.
   *simultaneously* with a strong single-phase load the corrected
   sensor will under-report. The dead-band already drops sub-100 W
   noise so this is unlikely to matter in practice.
-- This only fixes Cause 2 of the original analysis (per-phase
-  imbalance from independent inverters + single-phase loads). It does
-  not change anything for Cause 1 of the *original* document (within-
-  tick meter skew), which is already handled by the 90 s staleness
-  guard on the originals.
+- This addresses per-phase imbalance, not instantaneous skew between
+  independent meters. The freshness check is for stale phase-current
+  inputs, not a guarantee that scalar readings are time-aligned.
 - No replacement for the deeper hardware fix: a true RS485 master/
   slave link between the two SUN2000 inverters would let them
   cooperatively regulate to zero net grid exchange and eliminate the

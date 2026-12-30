@@ -1,5 +1,7 @@
 # Ring 2 — Application Services
 
+> Operator runbook. Select `ENV_DIR` and the matching vault session using [Environment Setup](03-environment-setup.md#step-7-configure-1password-cli).
+
 Ring 2 contains non-essential applications. If a Ring 2 service is unavailable, it causes inconvenience but does not disrupt core homelab operations. These are predominantly containers deployed on top of Ring 0 (and optionally Ring 1) infrastructure.
 
 Ring 2 respects the [layer inversion principle](01-principles.md): these services may depend on Ring 0 and Ring 1, but no lower ring depends on Ring 2.
@@ -13,11 +15,11 @@ Syncthing provides peer-to-peer file synchronization across devices. It is deplo
 #### Deployment
 
 ```bash
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring2/apps-truenas-syncthing.yaml
 ```
 

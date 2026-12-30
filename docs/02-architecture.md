@@ -130,6 +130,8 @@ homelabinfracode/                    # Main public repository
 ├── configs/
 │   ├── envbase/                     # Base inventory (shared across envs)
 │   │   ├── hosts.yaml               # Group hierarchy definition
+│   │   ├── home_assistant_files/    # Shared Home Assistant configuration
+│   │   ├── pki/                     # Shared public PKI material
 │   │   └── group_vars/              # Per-group variable files
 │   │       ├── all/                  # Global variables + secrets vault example
 │   │       ├── incus_scope/          # Incus cluster shared config
@@ -138,13 +140,15 @@ homelabinfracode/                    # Main public repository
 │   │       ├── truenas/              # TrueNAS setup + ongoing config
 │   │       ├── identityprovider/     # Samba4 AD config + identity definitions
 │   │       └── edge_devices/         # Raspberry Pi edge configs
-│   ├── envtest/                     # Test environment overlay
+│   ├── envtest/                     # Public sample overlay
 │   │   ├── inventory/hosts.yaml     # Test host assignments
 │   │   ├── ring0.tfvars             # Test Terraform variables (Ring 0)
 │   │   ├── ring1.tfvars             # Test Terraform variables (Ring 1)
 │   │   └── ring2.tfvars             # Test Terraform variables (Ring 2)
-│   └── incus/                       # Incus preseed and profile files
+│   ├── incus/                       # Incus preseed and profile files
+│   └── archive/                     # Historical configuration
 ├── configs.private/                 # Private repo (Git submodule)
+│   ├── envlocaldev/                 # Local integration-test overlay
 │   └── envprod/                     # Production environment overlay
 │       ├── inventory/hosts.yaml     # Production host assignments
 │       ├── ring0.tfvars             # Production Terraform variables
@@ -155,6 +159,7 @@ homelabinfracode/                    # Main public repository
 │   ├── tasks/                       # Cross-ring reusable task primitives
 │   │   └── pki/                     # Cert issuance primitives (stepca, selfsigned)
 │   ├── ring0/                       # Initial infrastructure setup
+│   │   ├── archive/                 # Historical playbooks
 │   │   ├── templates/               # Jinja2 templates (RouterOS, autoinstall, Incus, ca.json)
 │   │   ├── tasks/                   # Reusable task includes
 │   │   └── projects/                # Incus project definitions (YAML per project)
@@ -162,12 +167,16 @@ homelabinfracode/                    # Main public repository
 │   │   ├── tasks/                   # Reusable task includes
 │   │   └── filter_plugins/          # Custom Ansible filter plugins
 │   ├── ring1/                       # Operations service deployment
+│   │   └── files/, templates/, tasks/
 │   └── ring2/                       # Application deployment
 │       └── tasks/                   # Reusable task includes
 ├── scripts/                         # Operational helper scripts
 │   ├── op-session.sh                # 1Password session creation
 │   ├── validate-inventory.sh        # Inventory structure validation
 │   ├── validate-playbooks.sh        # Playbook syntax validation
+│   ├── validate-docs-*.sh           # Documentation checks
+│   ├── ha-*                         # Home Assistant helpers
+│   ├── tests/                       # Python helper tests
 │   └── manage-incus-client-certs.sh # Incus TLS certificate management
 └── terraform/                       # Infrastructure provisioning
     ├── main.tf                      # Root module (VM + container loops, workspace check)
@@ -185,14 +194,26 @@ homelabinfracode/                    # Main public repository
             └── variables.tf         # Container input parameters
 ```
 
+### Environments
+
+| Environment | Purpose | Overlay | Terraform workspace | Vault |
+|---|---|---|---|---|
+| `envtest` | Public reference fixture; do not assume sample hosts are live | `configs/envtest` | No local workspace implied by the fixture | Sample values only |
+| `envlocaldev` (`devprod`) | Local integration testing | `configs.private/envlocaldev` | Existing `dev-ring0` and `dev-ring1`; `dev-ring2` is the naming convention if separately provisioned | `HomeLab-Test` |
+| `envprod` | Production; operator only | `configs.private/envprod` | `ring0`, `ring1`, `ring2` | `HomeLab-Prod` |
+
+Local dev shares the physical Incus cluster with production. Dev guests use the `default` Incus project and the `iso-nat` bridge; the overlay also contains shared physical targets. Selecting `envlocaldev` alone does **not** make a play safe. Before live work, the operator or the dev test runner agent checks the resolved hosts, delegated tasks, controller-side API endpoints, and Terraform project and workspace.
+
+Local dev layers its overlay on top of production rather than standing alone. Ansible uses `configs/envbase/`, then `configs.private/envprod/inventory/`, then `configs.private/envlocaldev/inventory/`, so local-dev values override production values. Local-dev Terraform provisioners use the same stack in `inventory_dirs`. Terraform itself uses only `configs.private/envlocaldev/ring<N>.tfvars`. Production uses `envbase` and `envprod` only.
+
 ### Ansible Inventory Model
 
 The inventory uses a **directory-based, layered approach**. A base inventory defines the group hierarchy and shared variables. Environment-specific overlays assign actual hosts and override values.
 
 ```
-ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ <playbook>
+ansible-playbook -i configs/envbase/ -i "$ENV_DIR/inventory/" <playbook>
                       │                        │
-                      │                        └── Production hosts + overrides
+                      │                        └── Selected overlay (local dev: envprod, then envlocaldev)
                       └── Group hierarchy + group_vars (shared config)
 ```
 
@@ -201,11 +222,11 @@ ansible-playbook -i configs/envbase/ -i configs.private/envprod/inventory/ <play
 - `hosts.yaml` — Defines all Ansible groups: `incus_scope`, `incus`, `identityprovider`, `truenas`, `network_fabric` (UniFi), `mainrouter` (legacy MikroTik), `edge_devices`
 - `group_vars/` — Variable files per group containing configuration constants, firewall rules, network definitions, dataset structures, identity definitions
 
-**Environment overlays** (`configs/envtest/inventory/` or `configs.private/envprod/inventory/`):
+**Environment overlays** (see [Environments](#environments)):
 
 - `hosts.yaml` — Maps actual hostnames, IP addresses, and host-specific variables to groups
 
-This separation means the **same playbooks** work across test and production environments with different inventory paths.
+Inventory variables can be overridden by later layers, but host and group membership is additive. In the local-dev stack, hosts defined only in production remain in the inventory with production connection values unless local dev overrides them. Check every resolved target before a local-dev run. Playbook availability and effective targets differ by environment.
 
 ### Ansible Group Structure
 
@@ -219,6 +240,8 @@ all
 ├── truenas                         # TrueNAS Scale instances
 ├── network_fabric                  # UniFi network fabric
 │   └── unifi                       # UniFi console (local API)
+├── remote_maintenance              # Remote maintenance hosts
+├── home_assistant                  # Home Assistant hosts
 ├── mainrouter                      # (Legacy) MikroTik network router
 └── edge_devices                    # Raspberry Pi edge bridges
 ```
@@ -258,13 +281,9 @@ Terraform manages VM and container provisioning on Incus. The architecture separ
 └─────────────────────────────────────────────────┘
 ```
 
-Each ring uses a **separate Terraform workspace** for state isolation:
+Match the selected environment workspace with its `ringN.tfvars`. `var.ring` is always `ring0`, `ring1`, or `ring2`, independent of the workspace name. The root defaults map those values to `prodlayer0`, `prodlayer1`, and `prodlayer2`; local dev overrides all three to `default`. An explicit root `incus_project` overrides that map for the whole state.
 
-- `ring0.tfvars` → workspace `ring0` → `incus_project = "prodlayer0"` — Foundational VMs (TrueNAS, Samba4 AD DC)
-- `ring1.tfvars` → workspace `ring1` → `incus_project = "prodlayer1"` — Operations VMs + containers (k3s nodes, MQTT broker)
-- `ring2.tfvars` → workspace `ring2` → `incus_project = "default"` — Utility VMs/containers
-
-State is stored under `terraform.tfstate.d/<workspace>/terraform.tfstate`. This ensures that the ring1 identity (which manages `prodlayer1`) cannot accidentally access ring0 resources in `prodlayer0`.
+Named local workspaces store state under `terraform.tfstate.d/<workspace>/terraform.tfstate`. This separates state, not credentials or access. The `workspace_not_default` check warns about `default`; it does not enforce a workspace/var-file pairing. Never commit state or saved plans, which may contain secrets.
 
 ### Secrets Management
 
@@ -276,9 +295,7 @@ Ansible resolves secrets at runtime using the 1Password lookup plugin. A vault f
 
 ```yaml
 # Example structure (not actual values)
-vault_incus_root_password: "{{ lookup('community.general.onepassword', 'incus-root', vault='HomeLab') }}"
-vault_router_admin_password: "{{ lookup('community.general.onepassword', 'mikrotik-admin', vault='HomeLab') }}"
-vault_samba4_admin_password: "{{ lookup('community.general.onepassword', 'samba4-admin', vault='HomeLab') }}"
+vault_incus_root_password: "{{ lookup('community.general.onepassword', 'example-incus-root', vault='HomeLab-Test') }}"
 ```
 
 #### Terraform — `1Password/onepassword` Provider
@@ -289,7 +306,7 @@ Terraform resolves VM root passwords from 1Password using data sources. Each VM 
 # Example structure (not actual values)
 vms = {
   "my-vm" = {
-    root_pwd_vault      = "HomeLab"
+    root_pwd_vault      = "HomeLab-Test"
     root_pwd_vault_item = "my-vm-root"
     root_pwd_vault_field = "password"
     # ...
@@ -297,14 +314,26 @@ vms = {
 }
 ```
 
+VM entries can fall back to the root `op_vault_name`. Container entries can resolve environment variables from 1Password with `op_env_secrets`; see the [variable schema](../terraform/variables.tf). These are secret references, not plaintext values.
+
 #### Authentication
 
-Both tools authenticate via the `OP_SERVICE_ACCOUNT_TOKEN` environment variable. Use the helper script to create time-limited sessions:
+Both tools use `OP_SERVICE_ACCOUNT_TOKEN`. The operator selects the matching service account as described in [Environment Setup](03-environment-setup.md#step-7-configure-1password-cli).
 
-```bash
-eval $(./scripts/op-session.sh 2h prod)   # 2-hour production session
-eval $(./scripts/op-session.sh 1h test)   # 1-hour test session
-```
+### Change Levels and Playbook Conventions
+
+New or changed mutating plays must include [the change-level guard](../playbooks/tasks/validate_change_level.yaml) as their first `pre_task`, passing the deepest level the play can mutate:
+
+| `required_change_level` | Target |
+|---|---|
+| `-1` | Physical compute or networking foundations |
+| `0` | Virtualized Ring 0 services |
+| `1` | Ring 1 services |
+| `2` | Ring 2 applications |
+
+The guard ends the play with a logged skip unless `env_allow_change_level <= required_change_level`. Base inventory uses `99` (no permitted changes), local dev uses `0`, and the public fixture model uses `-1` for its modeled virtual foundations. This check is not a routing control and does not protect plays that omit it; check cross-ring maintenance playbooks explicitly. A skipped play is not proof of successful testing.
+
+Use `no_log: true` where a task could expose secrets. Prefer idempotent modules; when `command` or `shell` is necessary, use `creates`, `changed_when`, or an explicit state check as appropriate. Add focused pytest coverage for changed Python helper behavior in [scripts/tests](../scripts/tests/).
 
 ### Playbook-to-Ring Mapping
 
@@ -316,6 +345,8 @@ eval $(./scripts/op-session.sh 1h test)   # 1-hour test session
 | `ring0/networking-unifi.yaml` | 0 | UniFi pre-flight checks + baseline fabric config |
 | `ring0/networking-mikrotik.yaml` | 0 | *(Legacy)* Generate router bootstrap scripts |
 | `ring0/host-incus-image-unified.yaml` | 0 | Generate unified autoinstall ISO |
+| `ring0/host-incus-image-multiiso.yaml` | 0 | Generate separate installation ISOs |
+| `ring0/networking-pi-edge-bridgewifi.yaml` | 0 | Configure the Raspberry Pi edge bridge |
 | `ring0/identity-samba4-addc-setup.yaml` | 0 | Provision Samba4 AD DC |
 | `ring0/storage-truenas-scale-fundamental-config.yaml` | 0 | Initial TrueNAS configuration |
 | `ring0/storage-vm-incus-truenas-find-disk-pci.yaml` | 0 | Discover PCI-to-disk mappings |
@@ -326,11 +357,16 @@ eval $(./scripts/op-session.sh 1h test)   # 1-hour test session
 | `ring0a/networking-mikrotik-continuous-cleanup.yaml` | 0a | *(Legacy)* Remove orphaned router entries |
 | `ring0a/host-incus-update.yaml` | 0a | Incus node maintenance |
 | `ring0a/host-incus-import-iso.yaml` | 0a | Import ISO images to Incus |
+| `ring0a/host-incus-import-qcow2.yaml` | 0a | Import QCOW2 images to Incus |
 | `ring0a/identity-lifecycle.yaml` | 0a | Identity user/group lifecycle |
 | `ring0a/storage-truenas-configure.yaml` | 0a | Ongoing TrueNAS dataset/share config |
 | `ring0a/pki-stepca-configure.yaml` | 0a | Reconcile JWK provisioner, SAN policy, and leaf-duration claims on step-ca |
 | `ring1/create-k8s-cluster.yaml` | 1 | Deploy k3s Kubernetes cluster |
 | `ring1/apps-homeassistant-configure.yaml` | 1 | Configure Home Assistant (TLS via step-ca, MQTT, recorder) |
+| `ring1/apps-evcc-configure.yaml` | 1 | Configure evcc |
+| `ring1/apps-mosquitto-configure.yaml` | 1 | Configure the MQTT broker |
+| `ring1/apps-mqtttranslator-configure.yaml` | 1 | Configure the MQTT translator |
+| `ring1/remote-maintenance-shell.yaml` | 1 | Configure the remote maintenance shell |
 | `tasks/pki/issue-cert-stepca.yaml` | — | Shared primitive: request a leaf cert from step-ca |
 | `tasks/pki/issue-cert-selfsigned.yaml` | — | Shared primitive: generate a self-signed leaf cert on the controller |
 | `ring2/apps-truenas-syncthing.yaml` | 2 | Deploy Syncthing on TrueNAS |

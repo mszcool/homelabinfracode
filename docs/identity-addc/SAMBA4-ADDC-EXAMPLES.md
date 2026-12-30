@@ -1,20 +1,16 @@
 # Samba4 AD DC — Example Configurations
 
-> **Context**: These are example configurations for different deployment scenarios. For the master setup workflow, see [Ring 0 Setup — Samba4 AD DC](../04-ring0-setup.md#4-samba4-active-directory-domain-controller-setup). For the full navigation index, see [INDEX.md](./INDEX.md).
->
-> **Path conventions**: Uses directory-based inventory (`configs/envbase/` + `configs.private/envprod/inventory/`). Secrets via 1Password. See [Architecture](../02-architecture.md).
-
-This file contains example configurations for different deployment scenarios.
+> **Historical design sketches — not deployment instructions.** The snippets
+> below predate the current inventory and Terraform schemas. The repository
+> provisions a single DC and a new forest; multi-site replication, joining
+> another forest as a DC, and joining domain members are not automated here.
+> Use the [current setup guide](README-SAMBA4-ADDC.md) to deploy.
 
 ## Example 1: Default Configuration (yourlab.local domain)
 
 ### Secrets
 
-Admin password and DNS forwarders are resolved from 1Password at runtime:
-
-```bash
-eval $(./scripts/op-session.sh 2h prod)
-```
+For current credential setup, see [Environment Setup](../03-environment-setup.md#step-7-configure-1password-cli).
 
 ### Inventory Customization
 
@@ -110,7 +106,7 @@ samba4_addc:
     - "8.8.4.4"
 ```
 
-## Example 4: Multi-Site Deployment
+## Example 4: Multi-Site Deployment (illustrative, not implemented)
 
 For organizations with multiple geographic locations:
 
@@ -126,14 +122,10 @@ samba4_addc:
 ```
 
 ### Site 2 - Secondary DC (sjc.example.com)
-After setting up the primary DC, configure a secondary (replica) DC:
-
-```bash
-# On secondary DC, join to existing forest:
-samba-tool domain join sjc.example.com.dc \
-  -U PDX\\administrator \
-  --dns-backend=SAMBA_INTERNAL
-```
+A replica DC would join the existing AD domain, not provision a new forest.
+That operation is outside the repository workflow. See
+[Samba's replica DC documentation](https://wiki.samba.org/index.php/Joining_a_Samba_DC_to_an_Existing_Active_Directory)
+for background.
 
 ## Example 5: Development/Test Configuration
 
@@ -209,33 +201,6 @@ samba4_addc:
     private_dir: "/var/lib/samba/private"
 ```
 
-## Deployment Commands
-
-### Deploy Example 1 (Default)
-```bash
-# Start 1Password session
-eval $(./scripts/op-session.sh 2h prod)
-
-# Provision VM
-terraform apply -var-file=../configs.private/envprod/ring0.tfvars
-
-# Configure with Ansible
-ansible-playbook \
-  -i configs/envbase/ -i configs.private/envprod/inventory/ \
-  playbooks/ring0/identity-samba4-addc-setup.yaml
-```
-
-### Deploy Example 2 (Production)
-```bash
-# Start 1Password session
-eval $(./scripts/op-session.sh 2h prod)
-
-# Deploy
-ansible-playbook \
-  -i configs/envbase/ -i configs.private/envprod/inventory/ \
-  playbooks/ring0/identity-samba4-addc-setup.yaml
-```
-
 ## Configuration Best Practices
 
 ### DNS Domain Selection
@@ -276,19 +241,16 @@ ansible-playbook \
 - Single point of failure
 - No load distribution
 
-### Multiple DCs
+### Multiple DCs (illustrative, not implemented)
 - Recommended for production
 - High availability
 - Distributed authentication load
 - See Samba wiki for DC replication setup
 
 ### Planning Additional DCs
-```bash
-# Join additional DC to existing forest
-samba-tool domain join dc2.yourlab.local dc \
-  -U YOURLAB.LOCAL\\administrator \
-  --dns-backend=SAMBA_INTERNAL
-```
+
+Plan replication and failure recovery separately; the Ring 0 playbook
+creates a new forest and is not a replica-join workflow.
 
 ## Monitoring and Alerting
 
@@ -346,15 +308,8 @@ date
 - [Active Directory Naming FAQ](https://wiki.samba.org/index.php/Active_Directory_Naming_FAQ)
 - [Joining a Samba DC](https://wiki.samba.org/index.php/Joining_a_Samba_DC_to_an_Existing_Active_Directory)
 
-## Single Playbook Approach
+## Single Playbook Approach (initial DC only)
 
-This implementation uses a single playbook (`identity-samba4-addc-setup.yaml`) rather than separate roles. This approach:
-- Simplifies deployment and maintenance
-- Makes the entire setup process transparent and easy to modify
-- Eliminates unnecessary abstraction layers for a single-use automation
-- Is easier to understand and debug for team members
-
-If you need to re-run specific setup phases, you can:
-1. Directly edit and run portions of the playbook
-2. SSH to the host and manually run commands
-3. Create additional playbooks as needed for future enhancements
+`identity-samba4-addc-setup.yaml` bootstraps the initial DC. It is not a
+domain-join or multi-DC orchestration playbook. Ongoing user and group
+management is a separate Ring 0a workflow.

@@ -47,17 +47,14 @@ This directory contains the optimized approach for generating a single Ubuntu IS
 
 ### Generate Unified ISO
 
-```bash
-# Using directory-based inventory (test environment)
-ansible-playbook \
-    -i configs/envbase/ \
-    -i configs/envtest/inventory/ \
-    playbooks/ring0/host-incus-image-unified.yaml
+This is an operator-only foundation procedure. Select the overlay explicitly
+using [Environment Setup](../03-environment-setup.md#step-7-configure-1password-cli);
+do not use local dev for shared physical foundations.
 
-# Using production configs
+```bash
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0/host-incus-image-unified.yaml
 ```
 

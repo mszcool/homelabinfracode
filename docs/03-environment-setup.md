@@ -107,14 +107,9 @@ sudo apt update && sudo apt install terraform
 # Initialize the Terraform workspace
 cd terraform
 terraform init
-
-# Create per-ring workspaces (one-time setup)
-terraform workspace new ring0
-terraform workspace new ring1
-terraform workspace new ring2
 ```
 
-Each ring uses a separate Terraform workspace for state isolation. Always select the correct workspace before running plan/apply (e.g., `terraform workspace select ring0`). See [Terraform Quick Start](terraform/QUICKSTART.md) for details.
+Use the existing workspace for your [environment and ring](02-architecture.md#environments). Do not create a new workspace simply because selection failed: an empty state may plan to recreate managed infrastructure. See the [Terraform Quick Start](terraform/QUICKSTART.md) for the local-dev workflow.
 
 ## Step 6: Install and Configure the Incus Client
 
@@ -163,16 +158,17 @@ incus remote list
 
 ## Step 7: Configure 1Password CLI
 
-Install the 1Password CLI and set up service account authentication:
+Install the [1Password CLI](https://developer.1password.com/docs/cli/get-started) and sign in as the operator. The [session helper](../scripts/op-session.sh) accepts an environment (`test` or `prod`) and access mode (`read` or `write`). Always specify both: omitting the environment defaults to `prod`. A leading duration is legacy syntax that overrides the service-account lifetime, not the shell session duration.
 
 ```bash
-# Install 1Password CLI (see https://developer.1password.com/docs/cli/get-started)
-# Then create a service account token for your environment
-
-# Start a time-limited session before running playbooks or Terraform
-eval $(./scripts/op-session.sh 2h prod)   # Production, 2-hour session
-eval $(./scripts/op-session.sh 1h test)   # Test, 1-hour session
+# Operator: from the repository root, establish a read session for local dev.
+session=$(./scripts/op-session.sh test read) && eval "$session"
+unset session
 ```
+
+Start the session before running live commands. Use `write` only when a task explicitly writes to the selected vault (for example, attaching a newly generated root CA key). Do not continue if the helper fails. This helper's `test` selector means the `HomeLab-Test` vault; it does not select an Ansible inventory or Terraform workspace.
+
+For the ring runbook examples, set `ENV_DIR` to the repo-relative overlay directory and `RING_WORKSPACE` to the matching existing workspace where Terraform is used. For example, the local-dev Ring 1 pair is `ENV_DIR=configs.private/envlocaldev` and `RING_WORKSPACE=dev-ring1`. For local dev, add `-i configs.private/envprod/inventory/` immediately before each `-i "${ENV_DIR}/inventory/"` in runbook Ansible commands. This makes the stack match the one described in [Environments](02-architecture.md#environments). Terraform commands keep using only the local-dev `ring<N>.tfvars`. Make sure `TF_WORKSPACE` is not overriding workspace selection. Verify the pair against [Environments](02-architecture.md#environments) and check actual targets before proceeding. Only the operator, or the dev test runner agent for `envlocaldev`, runs these procedures. Foundation and maintenance procedures may target shared physical hosts even with the local-dev overlay.
 
 The session script creates a short-lived service account token with `read_items` access to the appropriate vault (`HomeLab-Prod` or `HomeLab-Test`).
 

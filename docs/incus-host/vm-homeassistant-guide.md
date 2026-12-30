@@ -2,7 +2,7 @@
 
 > **Context**: This guide covers deploying Home Assistant Operating System (HAOS) as a KVM virtual machine on an Incus-based virtualization host. HAOS is an appliance image — it manages its own OS, updates, add-ons, and container runtime internally.
 >
-> **Note on paths**: This document uses the directory-based inventory structure. Adapt `-i configs/envbase/ -i configs.private/envlocaldev/inventory/` to your environment (e.g., `-i configs/envbase/ -i configs.private/envprod/inventory/` for production).
+> **Note on paths**: Run deployment examples from the repository root. Replace `<env>`, `<ring1-workspace>`, `<remote>` and `<ring1-project>` with values for the same target environment. The public `configs/envtest/inventory/` is a sample overlay.
 
 ## Overview
 
@@ -17,89 +17,67 @@ Home Assistant OS runs as a full virtual machine booted from a pre-built QCOW2 a
 
 1. **Incus Host Setup**: A configured Incus cluster with at least one available remote
 2. **Storage Pool**: An Incus storage pool (e.g., `incus-instances`) with sufficient space
-3. **Network Bridge**: A bridged network (`phys-br`) so HAOS gets a LAN IP address
-4. **QCOW2 Image Downloaded**: The HAOS QCOW2 image must be downloaded and decompressed locally before import
+3. **Network**: The intended environment's Incus network and DHCP (for example, `phys-br` for LAN access or `iso-nat` for an isolated environment)
+4. **QCOW2 Image Downloaded**: The HAOS QCOW2 image must exist locally; the import playbook can decompress `.xz` files
 
 ## Deployment Workflow
 
 ### Step 1: Download the HAOS QCOW2 Image
 
-Download the KVM/Proxmox QCOW2 image from the [Home Assistant OS releases](https://github.com/home-assistant/operating-system/releases) page and decompress it:
-
-```bash
-# Download the compressed image
-curl -fSL -o ~/iso/haos_ova-17.1.qcow2.xz \
-  https://github.com/home-assistant/operating-system/releases/download/17.1/haos_ova-17.1.qcow2.xz
-
-# Decompress (produces haos_ova-17.1.qcow2)
-xz -d ~/iso/haos_ova-17.1.qcow2.xz
-```
-
-> **Tip**: The `~/iso/` directory matches the `operator_home_dir` convention used by inventory variables. Adjust if your setup differs.
+Use `source_url` and `source_local` from the HAOS entry under `qcow2_images`
+in [the shared Incus inventory](../../configs/envbase/group_vars/incus_scope/host-incus-cluster.yaml),
+or the environment override of that list. Download the configured image to
+`source_local`. The playbook expects the file to exist; it does not download it.
 
 ### Step 2: Import the QCOW2 Image into Incus
 
-Use the Ansible playbook to import the decompressed QCOW2 file as an Incus VM image:
+Use the Ring 0a playbook to import the QCOW2 file as an Incus VM image:
 
 ```bash
-# Import the image to all Incus remotes in the inventory
+# Import the configured images to the selected Incus remote
 ansible-playbook playbooks/ring0a/host-incus-import-qcow2.yaml \
-  -i configs/envbase/ -i configs/envtest/inventory
+  -i configs/envbase/ -i "configs.private/<env>/inventory/" \
+  --limit "<incus-inventory-host>"
 ```
 
 The playbook will:
 1. Validate the local QCOW2 file exists
-2. Check if the image alias (`haos-17.1`) already exists on each Incus remote (idempotent — skips if present)
+2. Check if the configured image alias already exists in the target project (skips if present)
 3. Generate the required `metadata.yaml` / `metadata.tar.gz` (Incus requires a metadata tarball alongside the disk image)
 4. Import the image via `incus image import metadata.tar.gz <qcow2-file>` with the configured alias
-
-**Inventory configuration** (in `configs/envtest/inventory/group_vars/incus_scope/host-incus-cluster.yaml`):
-
-```yaml
-qcow2_images:
-  - name: "haos-17.1"
-    project: "default"
-    source_local: "{{ operator_home_dir }}/iso/haos_ova-17.1.qcow2"
-    source_url: "https://github.com/home-assistant/operating-system/releases/download/17.1/haos_ova-17.1.qcow2.xz"
-```
 
 To verify the import succeeded:
 
 ```bash
-incus image list <remote>: --project=default | grep haos
+incus image list "<remote>:" --project="<ring1-project>" | grep haos
 ```
 
 ### Step 3: Deploy the VM with Terraform
 
-The Home Assistant VM is defined in `ring1.tfvars`. Apply it with Terraform:
+The Home Assistant VM is defined in `configs.private/<env>/ring1.tfvars`.
+Its `image` value is the bootstrap alias, and must match the effective
+`qcow2_images` entry's `name`. The imported alias has to be visible on the
+VM's target remote in the environment's resolved Ring 1 project.
 
 ```bash
-cd terraform/
-
-# Select the ring1 workspace
-terraform workspace select ring1
-
-# Plan (review changes)
-terraform plan -var-file=../configs/envtest/ring1.tfvars
-
-# Apply
-terraform apply -var-file=../configs/envtest/ring1.tfvars
+terraform -chdir=terraform workspace select "<ring1-workspace>"
+terraform -chdir=terraform plan -var-file="../configs.private/<env>/ring1.tfvars"
 ```
 
-**Key Terraform configuration** (in `configs/envtest/ring1.tfvars`):
+Review the plan before applying it. Key Terraform settings (illustrative values):
 
 ```hcl
 "home-assistant" = {
-  target_remote           = "incus.peladin.mszlocal"
+  target_remote           = "<remote>"
   incus_profile           = "default"
   storage_pool            = "incus-instances"
   type                    = "virtual-machine"
-  image                   = "haos-17.1"          # Must match the imported image alias
+  image                   = "<imported-haos-alias>"
   cpu_cores               = 2
   memory_gb               = 4
   system_disk_gb          = 256
   network_bridge          = "phys-br"
-  mac_address             = "00:16:3e:92:00:07"
+  mac_address             = "<home-assistant-mac>"
   enable_boot_autostart   = true
   wait_for_network        = false                 # HAOS has no Incus agent
   # No cloud-init, SSH key, or root password — HAOS is an appliance
@@ -111,9 +89,9 @@ terraform apply -var-file=../configs/envtest/ring1.tfvars
 ```
 
 Terraform will:
-1. Create a KVM virtual machine referencing the `haos-17.1` image
+1. Create a KVM virtual machine referencing the selected HAOS image alias
 2. Allocate 4 GB RAM, 2 vCPU, and a 256 GB root disk
-3. Attach the VM to the `phys-br` bridge with the specified MAC address
+3. Attach the VM to the configured network with the specified MAC address
 4. Boot with UEFI firmware and Secure Boot disabled
 5. Skip waiting for the Incus agent (since HAOS doesn't include one)
 
@@ -124,10 +102,10 @@ After the VM boots (allow 2–5 minutes for first boot):
 1. **Find the VM's IP address**:
    ```bash
    # Via Incus (may show if QEMU guest agent responds)
-   incus list --project=default | grep home-assistant
+   incus list "<remote>:" --project="<ring1-project>" | grep home-assistant
 
    # Or check your DHCP server / router for the assigned IP
-   # The MAC address 00:16:3e:92:00:07 can help identify the lease
+   # The configured MAC address can help identify the lease
    ```
 
 2. **Open the web UI** at:
@@ -158,13 +136,10 @@ Home Assistant OS updates are managed **from within the Home Assistant UI** — 
 1. Go to **Settings** → **System** → **Updates**
 2. Apply available updates (OS, Core, Supervisor, add-ons)
 
-To update to a **new major HAOS release** that requires a new QCOW2 image:
-
-1. Download and decompress the new QCOW2 image
-2. Update the inventory entry (`name`, `source_local`, `source_url`)
-3. Re-run the Ansible import playbook
-4. Update `image` in `ring1.tfvars` to match the new alias
-5. Run `terraform apply` (this will recreate the VM — **back up first**)
+The QCOW2 alias is a **new VM bootstrap setting**, not the installed HAOS
+version. An in-guest update does not change the alias. Editing Terraform's
+`image` on an existing VM can propose replacing the appliance; do not use
+an alias change for routine updates.
 
 ## Troubleshooting
 
@@ -172,20 +147,20 @@ To update to a **new major HAOS release** that requires a new QCOW2 image:
 
 ```bash
 # Check VM logs
-incus info home-assistant --show-log --project=default
+incus info "<remote>:home-assistant" --show-log --project="<ring1-project>"
 
 # Verify the image was imported
-incus image list <remote>: --project=default | grep haos
+incus image list "<remote>:" --project="<ring1-project>" | grep haos
 
 # Check VM configuration
-incus config show home-assistant --project=default
+incus config show "<remote>:home-assistant" --project="<ring1-project>"
 ```
 
 ### Cannot Reach Web UI
 
 1. **Check VM is running**:
    ```bash
-   incus list --project=default | grep home-assistant
+   incus list "<remote>:" --project="<ring1-project>" | grep home-assistant
    ```
 
 2. **Check network connectivity**: Ensure the VM's bridge network has DHCP and the VM obtained an IP.
@@ -194,35 +169,16 @@ incus config show home-assistant --project=default
 
 4. **Console access** (for debugging boot issues):
    ```bash
-   incus console home-assistant --project=default
+   incus console "<remote>:home-assistant" --project="<ring1-project>"
    ```
    Press `Ctrl+a` then `q` to exit the console.
 
 ### Image Import Fails
 
-```bash
-# Verify the QCOW2 file is valid and decompressed
-file ~/iso/haos_ova-17.1.qcow2
-# Expected: QEMU QCOW2 Image (v3), ...
-
-# Check file size (should be ~1-2 GB decompressed)
-ls -lh ~/iso/haos_ova-17.1.qcow2
-
-# Manual import for debugging — requires a metadata tarball:
-TMPDIR=$(mktemp -d)
-cat > "$TMPDIR/metadata.yaml" <<EOF
-architecture: x86_64
-creation_date: $(date +%s)
-properties:
-  description: haos-17.1 VM image
-  os: Linux
-  release: haos-17.1
-EOF
-tar -czf "$TMPDIR/metadata.tar.gz" -C "$TMPDIR" metadata.yaml
-incus image import "$TMPDIR/metadata.tar.gz" ~/iso/haos_ova-17.1.qcow2 <remote>: \
-  --alias haos-17.1 --project=default
-rm -rf "$TMPDIR"
-```
+Check that the file at `source_local` matches the expected download and that
+the inventory host is registered as a local Incus remote. Check the import
+output for the target project and alias; importing an alias into a different
+project does not make it available to the intended VM.
 
 ## Security Considerations
 
@@ -238,4 +194,4 @@ This deployment integrates with the homelab infrastructure:
 
 - **MQTT**: The `mosquitto-broker` container (also in ring1) provides MQTT messaging for IoT devices. Configure the [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) in Home Assistant to connect to the broker's IP.
 - **Authentik**: The Authentik identity provider (also in ring1) can provide SSO for the Home Assistant web UI.
-- **Network**: HAOS sits on the same `phys-br` bridged network as other ring1 services, enabling direct LAN communication.
+- **Network**: HAOS uses its environment's Ring 1 network. Check routes and firewall policy from the client to the appliance, especially when using an isolated network.

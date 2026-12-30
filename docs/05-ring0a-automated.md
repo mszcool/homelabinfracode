@@ -1,5 +1,7 @@
 # Ring 0a — Continuous Configuration (Automated)
 
+> Operator runbook. Select `ENV_DIR` and the matching vault session using [Environment Setup](03-environment-setup.md#step-7-configure-1password-cli). Do not treat the local-dev overlay as authorization to run shared infrastructure maintenance.
+
 Ring 0a playbooks handle **ongoing, day-2 operations** for Ring 0 infrastructure. Unlike Ring 0 setup playbooks (which are semi-automated), Ring 0a playbooks are **fully automated, idempotent**, and designed to be triggered by GitOps workflows.
 
 The workflow is simple: update the inventory/configuration, then run the corresponding playbook. The playbook compares the desired state from inventory against the current state of the target system and applies only the necessary changes.
@@ -30,11 +32,11 @@ The workflow is simple: update the inventory/configuration, then run the corresp
 The continuous configuration compiles the vendor-neutral intent schema into UniFi API calls and reconciles the console idempotently (GET-then-POST/PUT) over the local integration API + internal `rest/*` endpoints. It runs with `connection: local` against the `unifi` host:
 
 ```bash
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/networking-unifi-continuous-configure-all.yaml
 ```
 
@@ -86,11 +88,11 @@ The playbook is fully idempotent (re-runs report `changed=0`). Unlike the MikroT
 The main continuous configuration playbook connects to the MikroTik router via SSH (using the `community.routeros` collection) and idempotently configures all network resources:
 
 ```bash
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/networking-mikrotik-continuous-configure-all.yaml
 ```
 
@@ -121,7 +123,7 @@ When devices or rules are removed from inventory, they must be cleaned from the 
 ```bash
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/networking-mikrotik-continuous-cleanup.yaml
 ```
 
@@ -168,7 +170,7 @@ The update playbook performs day-2 maintenance on all Incus bare-metal hosts:
 ```bash
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/host-incus-update.yaml
 ```
 
@@ -189,7 +191,7 @@ Import or update ISO images (e.g., TrueNAS installer, Ubuntu) into Incus storage
 ```bash
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/host-incus-import-iso.yaml
 ```
 
@@ -224,11 +226,11 @@ See [Incus Client Certificates](incus-host/incus-client-certificates.md) for the
 The TrueNAS configuration playbook manages ongoing storage configuration:
 
 ```bash
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/storage-truenas-configure.yaml
 ```
 
@@ -273,11 +275,11 @@ To add a new dataset:
 The identity lifecycle playbook manages the full lifecycle of objects in the Samba4 Active Directory:
 
 ```bash
-eval $(./scripts/op-session.sh 2h prod)
+# Operator: initialize the matching read session in Environment Setup.
 
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/identity-lifecycle.yaml
 ```
 
@@ -301,13 +303,13 @@ The playbook is **safe by default** — it creates and updates objects but does 
 # Dry run — shows what would be deleted
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/identity-lifecycle.yaml
 
 # Actually delete orphaned objects
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs.private/envprod/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/identity-lifecycle.yaml \
     -e delete_confirmed=true
 ```
@@ -343,11 +345,11 @@ To add a new group:
 After Ring 0 bootstraps the Root + Intermediate CA, the step-ca container is running but has no provisioners and no SAN policy. The Ring 0a playbook reconciles the runtime authority configuration to match inventory:
 
 ```bash
-eval $(./scripts/op-session.sh 1h test)
+# Operator: initialize the matching session in Environment Setup.
 
 ansible-playbook \
     -i configs/envbase/ \
-    -i configs/envtest/inventory/ \
+    -i "${ENV_DIR:?select an environment overlay}/inventory/" \
     playbooks/ring0a/pki-stepca-configure.yaml
 ```
 
